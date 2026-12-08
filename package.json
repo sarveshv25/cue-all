@@ -1,0 +1,17 @@
+{
+  "name": "cue-all",
+  "version": "0.6.0",
+  "private": true,
+  "description": "cue (all) multi-device zero-skew spatial audio router & SubZero AI studio",
+  "scripts": {
+    "build:ota": "node scripts/prepare-ota.mjs",
+    "cap:sync": "npx cap sync android",
+    "cap:open": "npx cap open android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^6.1.2",
+    "@capacitor/cli": "^6.1.2",
+    "@capacitor/core": "^6.1.2",
+    "@capawesome/capacitor-live-update": "^6.2.0"
+  }
+}

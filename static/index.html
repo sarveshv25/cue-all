@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>cue (all)</title>
+  <link rel="icon" href="/favicon.ico" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css?v=9" />
+</head>
+<body>
+  <div class="ambient-bg"></div>
+
+  <!-- >= 3.2s Startup Splash Screen -->
+  <div id="splash-screen" class="splash-screen">
+    <div class="splash-inner glass-panel">
+      <img src="logo-splash.jpg" alt="cue (all)" class="splash-logo-img" />
+      <div class="splash-title">cue <span class="logo-paren">(all)</span></div>
+      <p id="splash-tagline" class="splash-tagline">Initializing lock-free 48.0 kHz SPSC spatial engine...</p>
+      <div class="splash-bar-track">
+        <div id="splash-bar-fill" class="splash-bar-fill"></div>
+      </div>
+      <span id="splash-pct" class="splash-pct mono">0%</span>
+    </div>
+  </div>
+
+  <div class="cue-shell">
+    <!-- Top Glass Bar -->
+    <header class="topbar">
+      <div class="brand-wrap">
+        <div class="logo-text">cue <span class="logo-paren">(all)</span></div>
+        <div id="live-sync-pill" class="live-sync-pill glass-pill" tabindex="0">
+          <span id="engine-status-dot" class="status-dot ok"></span>
+          <span id="live-sync-label" class="live-sync-text">LIVE SYNC</span>
+          <div class="status-tooltip glass-popover">
+            <div class="tooltip-row"><span>Inter-Device Skew</span><strong id="sync-skew-val" class="mono">0.0 ms</strong></div>
+            <div class="tooltip-row"><span>DSP Latency</span><strong id="dsp-latency-val" class="mono">0.25 ms</strong></div>
+            <div class="tooltip-row"><span>Pipeline</span><strong class="mono">48.0 kHz · Float32</strong></div>
+            <div class="tooltip-row"><span>BT Radio</span><strong id="hfp-guard-val" class="mono">A2DP Locked</strong></div>
+            <div class="tooltip-row"><span>XRuns</span><strong id="xrun-count-val" class="mono">0</strong></div>
+            <div class="tooltip-row"><span>Linked</span><strong id="active-count-badge" class="mono">0</strong></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="seg-group glass-pill">
+        <button id="tab-view-player" class="seg-btn active">Player</button>
+        <button id="tab-view-room" class="seg-btn">Room &amp; EQ</button>
+      </div>
+
+      <div class="topbar-right">
+        <button id="btn-jam-modal" class="btn-jam">Start Jam</button>
+
+        <div class="dropdown-anchor">
+          <button id="btn-source-dropdown" class="btn-source-pill glass-pill">SubZero Picks ▾</button>
+          <div id="source-popover" class="popover glass-popover hidden">
+            <span class="label-xs">AUDIO SOURCE</span>
+            <button class="pop-item active" data-source-mode="player">SubZero &amp; Local</button>
+            <button class="pop-item" data-source-mode="loopback">System Audio Loopback</button>
+            <select id="loopback-select" class="select-input hidden"></select>
+            <div id="cap-host-row" class="hidden" style="margin-top:6px;display:flex;flex-direction:column;gap:5px;">
+              <span class="label-xs">DESKTOP AUDIO ENGINE URL</span>
+              <div style="display:flex;gap:5px;">
+                <input id="cap-host-input" type="url" class="search-input" placeholder="http://192.168.1.5:8765" />
+                <button id="btn-cap-host-save" class="btn-glass-sm">Set</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- VIEW 1: PLAYER & SUBZERO GENRE STUDIO -->
+    <main id="view-player" class="player-view">
+      <!-- Hero Deck -->
+      <div class="player-hero glass-panel">
+        <div class="art-wrap">
+          <div class="art-glow"></div>
+          <div id="player-deck-disc" class="deck-visual">
+            <div class="deck-ring ring-outer"></div>
+            <div class="deck-ring ring-mid"></div>
+            <div class="deck-core">
+              <span class="mono deck-bpm" id="deck-bpm-label">120</span>
+              <span class="deck-unit">BPM</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="hero-info">
+          <div class="title-like-row">
+            <h1 id="now-playing-title">Spatial Groove (Built-in)</h1>
+            <button id="btn-like-track" class="btn-like" title="Like track (+3 SubZero Taste)">♥</button>
+          </div>
+          <p id="now-playing-sub" class="hero-sub">cue (all) Studio · 120 BPM</p>
+
+          <div class="scrubber-wrap" id="seek-scroll-zone" title="Scroll wheel to scrub">
+            <input id="seek-bar" type="range" min="0" max="100" value="0" step="0.1" />
+            <div class="time-row mono">
+              <span id="time-current">0:00</span>
+              <span id="time-total">0:16</span>
+            </div>
+          </div>
+
+          <div class="transport-bar">
+            <button id="btn-shuffle" class="icon-ctrl" title="Shuffle">⇄</button>
+            <button id="btn-prev" class="icon-ctrl" title="Restart">⏮</button>
+            <button id="btn-play-pause" class="btn-play-circle" title="Play / Pause">▶</button>
+            <button id="btn-skip-next" class="icon-ctrl" title="Next">⏭</button>
+            <button id="btn-loop-toggle" class="icon-ctrl active" title="Loop">↻</button>
+            <label class="btn-glass-sm upload-label">
+              + Local File
+              <input id="file-upload" type="file" accept="audio/*,.mp3,.wav,.flac,.ogg,.m4a,.aac,.opus" hidden />
+            </label>
+          </div>
+        </div>
+      </div>
+
+      <!-- SubZero AI Genre Recommendations & Search (Always accessible, pure song selection!) -->
+      <section class="subzero-browser glass-panel">
+        <div class="browser-top">
+          <div class="browser-header-bar">
+            <div class="sz-title-wrap">
+              <span class="sz-logo-pill">SubZero AI</span>
+              <span class="subtext">Token-free full-track engine · Pick any song or slide right to queue</span>
+            </div>
+            <span class="label-xs">AUDIOUS · FREETOUSE · YT MUSIC · LOCAL</span>
+          </div>
+
+          <!-- Genre Pills -->
+          <div id="genre-pills-row" class="vibe-pills"></div>
+
+          <!-- Unified Search Bar -->
+          <div class="search-row">
+            <input id="music-search-input" type="text" class="search-input" placeholder="Search any song name across all genres &amp; local library..." />
+            <button id="btn-music-search" class="btn-glass-sm">Search</button>
+            <button id="btn-instant-auto" class="btn-white-pill" title="Fetch &amp; play earliest match immediately">Auto-Play</button>
+          </div>
+        </div>
+
+        <div id="music-results-list" class="music-results-list"></div>
+      </section>
+
+      <!-- Floating Up Next / Auto-Mix Card + Cued Queue -->
+      <div class="up-next-shell">
+        <div class="up-next-card glass-panel">
+          <div class="up-next-left">
+            <div class="up-next-meta-line">
+              <span class="label-xs">UP NEXT</span>
+              <span id="subzero-badge" class="sz-badge hidden">Cued</span>
+            </div>
+            <div id="up-next-title" class="up-next-title">Slide a song to queue or select a track above</div>
+          </div>
+
+          <div class="up-next-right">
+            <button id="subzero-mode-btn" class="sz-toggle-btn" title="Drop = Auto-DJ Crossfade On · Idle = Manual">SubZero: Idle</button>
+            <div class="dropdown-anchor up">
+              <button id="btn-dj-settings" class="btn-glass-sm">DJ ▾</button>
+              <div id="dj-popover" class="popover glass-popover hidden">
+                <div class="pop-row">
+                  <span>Mix Mode</span>
+                  <select id="dj-transition-mode" class="select-input">
+                    <option value="bass_swap">Bass Swap</option>
+                    <option value="smooth_blend">Smooth Blend</option>
+                    <option value="echo_out">Echo Out</option>
+                  </select>
+                </div>
+                <div class="pop-row">
+                  <span>Crossfade <strong id="dj-crossfade-val" class="mono">8s</strong></span>
+                  <input id="dj-crossfade-sec" type="range" min="4" max="16" step="1" value="8" />
+                </div>
+                <div class="pop-row">
+                  <span>Beat Sync</span>
+                  <span id="dj-tempo-badge" class="mono">0.0%</span>
+                </div>
+              </div>
+            </div>
+            <button id="btn-dj-transition-now" class="btn-white-pill">Mix Now</button>
+          </div>
+        </div>
+
+        <div id="queue-strip" class="queue-strip hidden"></div>
+      </div>
+    </main>
+
+    <!-- VIEW 2: ROOM & EQ -->
+    <main id="view-room" class="room-view hidden">
+      <section class="stage-card glass-panel">
+        <div class="spatial-head">
+          <div>
+            <h3>2D Spatial Surround</h3>
+            <span class="subtext">Drag linked devices around you</span>
+          </div>
+          <div class="seg-group glass-pill compact">
+            <button class="seg-btn active" data-room-preset="party_circle">Party</button>
+            <button class="seg-btn" data-room-preset="stereo_pair">Stereo</button>
+            <button class="seg-btn" data-room-preset="quad_surround">Quad</button>
+            <button class="seg-btn" data-room-preset="5_1_theater">5.1</button>
+          </div>
+        </div>
+        <div class="radar-wrap">
+          <canvas id="room-canvas" width="460" height="300"></canvas>
+        </div>
+      </section>
+
+      <section class="stage-card glass-panel">
+        <div class="spatial-head">
+          <div class="filter-pills">
+            <div class="seg-group glass-pill compact" id="device-filter-group">
+              <button class="seg-btn active" data-device-filter="both">All</button>
+              <button class="seg-btn" data-device-filter="earphones">Earphones</button>
+              <button class="seg-btn" data-device-filter="speakers">Speakers</button>
+            </div>
+            <div class="seg-group glass-pill compact" id="channel-mode-group">
+              <button class="seg-btn active" data-channel-mode="auto">Smart Auto</button>
+              <button class="seg-btn" data-channel-mode="mono">Mono</button>
+              <button class="seg-btn" data-channel-mode="stereo">Stereo</button>
+            </div>
+          </div>
+          <button id="btn-refresh-devices" class="btn-glass-sm">Scan Devices</button>
+        </div>
+
+        <div id="devices-list" class="devices-list"></div>
+      </section>
+    </main>
+
+    <!-- Persistent Bottom Glass Bar (Scroll-wheel enabled) -->
+    <footer class="bottom-bar glass-panel">
+      <div class="bottom-master" id="master-scroll-zone" title="Scroll wheel to adjust master volume">
+        <button id="btn-master-mute" class="icon-ctrl" title="Mute Master">🔊</button>
+        <input id="master-volume" type="range" min="0" max="150" value="85" title="Scroll or double-click to reset 85%" />
+        <span id="master-volume-val" class="mono-val">85%</span>
+      </div>
+
+      <div class="bottom-right">
+        <div id="bottom-device-vols" class="bottom-device-vols"></div>
+        <div class="dropdown-anchor up">
+          <button id="btn-eq-dropdown" class="btn-glass-sm">EQ ▾</button>
+          <div id="eq-popover" class="popover glass-popover eq-popover hidden">
+            <div class="pop-head">
+              <div class="seg-group glass-pill compact">
+                <button id="tab-eq-master" class="seg-btn active">Master</button>
+                <button id="tab-eq-device" class="seg-btn">Speaker</button>
+              </div>
+              <select id="eq-preset-select" class="select-input">
+                <option value="">Custom</option>
+                <option value="flat">Flat</option>
+                <option value="bass_boost">Bass Boost</option>
+                <option value="vocal_clarity">Vocal Clarity</option>
+                <option value="surround_theater">Theater</option>
+                <option value="electronic">Electronic</option>
+                <option value="acoustic">Acoustic</option>
+                <option value="night_mode">Night Mode</option>
+              </select>
+              <button id="btn-eq-reset" class="btn-glass-sm">Reset</button>
+            </div>
+            <div id="eq-bands-grid" class="eq-bands-grid"></div>
+          </div>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Hidden playlist select kept for compatibility -->
+  <select id="playlist-select" class="hidden"></select>
+  <button id="btn-subzero-refresh" class="hidden"></button>
+
+  <!-- Party Jam Modal -->
+  <div id="jam-modal" class="modal-backdrop hidden">
+    <div class="modal-card glass-panel">
+      <div class="modal-head">
+        <div>
+          <h3>Party Jam</h3>
+          <span class="subtext">Scan QR or open link on your phone (same Wi-Fi) · Host controls locked</span>
+        </div>
+        <button id="btn-jam-close" class="btn-glass-sm">✕</button>
+      </div>
+
+      <div class="modal-actions-row">
+        <button id="btn-jam-toggle" class="btn-jam">Start Jam</button>
+        <span id="jam-room-code" class="room-code mono">------</span>
+      </div>
+
+      <div id="jam-active-body" class="jam-modal-body hidden">
+        <div class="jam-qr-wrap">
+          <div id="jam-qr" class="jam-qr-box"></div>
+          <div id="jam-join-url" class="jam-url mono"></div>
+          <div class="jam-link-hint">If phone browser cannot reach this IP, use mobile hotspot Wi-Fi and allow Python on Windows Firewall.</div>
+        </div>
+
+        <div class="jam-lists">
+          <div>
+            <span class="label-xs">CONNECTED GUESTS (<span id="jam-guest-count">0</span>)</span>
+            <div id="jam-guests-list" class="jam-list"></div>
+          </div>
+          <div>
+            <span class="label-xs">LIVE QUEUE</span>
+            <div id="jam-queue-list" class="jam-list"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast glass-popover hidden"></div>
+  <script src="app.js?v=9"></script>
+</body>
+</html>

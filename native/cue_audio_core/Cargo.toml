@@ -1,0 +1,16 @@
+[package]
+name = "cue_audio_core"
+version = "0.6.0"
+edition = "2021"
+description = "Lock-free 48.0 kHz Float32 SPSC, Cubic ASRC, and 25ms Phase-Lock Audio Router for Windows WASAPI, macOS CoreAudio, and Android AAudio."
+
+[lib]
+name = "cue_audio_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+cpal = "0.15"
+ringbuf = "0.4"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"

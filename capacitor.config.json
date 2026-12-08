@@ -1,0 +1,19 @@
+{
+  "appId": "app.cueall.mobile",
+  "appName": "cue (all)",
+  "webDir": "static",
+  "bundledWebRuntime": false,
+  "server": {
+    "androidScheme": "http",
+    "cleartext": true
+  },
+  "plugins": {
+    "LiveUpdate": {
+      "appId": "app.cueall.mobile",
+      "autoDeleteBundles": true,
+      "defaultChannel": "production",
+      "httpTimeout": 15000,
+      "readyTimeout": 8000
+    }
+  }
+}
