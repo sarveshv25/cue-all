@@ -10,11 +10,15 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     Arc, Mutex,
 };
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+#[cfg(not(target_os = "android"))]
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+#[cfg(not(target_os = "android"))]
 use cpal::{BufferSize, SampleFormat, SampleRate, StreamConfig};
-use ringbuf::traits::{Consumer, Observer, Producer, Split};
+#[cfg(not(target_os = "android"))]
+use ringbuf::traits::{Consumer, Producer, Split};
+#[cfg(not(target_os = "android"))]
 use ringbuf::HeapRb;
 
 pub const UNIFIED_SAMPLE_RATE: u32 = 48_000;
@@ -165,7 +169,8 @@ pub fn spawn_zero_skew_sync_monitor(
     })
 }
 
-/// Opens a unified 48.0 kHz / Float32 / <= 384-frame SPSC cpal stream on Windows WASAPI / macOS CoreAudio / Android AAudio.
+/// Opens a unified 48.0 kHz / Float32 / <= 384-frame SPSC cpal stream on Windows WASAPI / macOS CoreAudio.
+#[cfg(not(target_os = "android"))]
 pub fn open_unified_48k_stream(device: &cpal::Device) -> Result<(cpal::Stream, ringbuf::HeapProd<[f32; 2]>), String> {
     let config = StreamConfig {
         channels: 2,
@@ -193,7 +198,6 @@ pub fn open_unified_48k_stream(device: &cpal::Device) -> Result<(cpal::Stream, r
         )
         .map_err(|e| format!("Failed opening 48k Float32 stream ({:?}): {}", SampleFormat::F32, e))?;
     let _ = stream.play();
-    let _ = Instant::now();
     Ok((stream, prod))
 }
 

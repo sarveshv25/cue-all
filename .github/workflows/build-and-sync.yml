@@ -115,6 +115,7 @@ jobs:
           mkdir -p android_overlay
           cp -r android/app/src/main/* android_overlay/
           if [ ! -f android/gradlew ]; then
+            rm -rf android
             npx cap add android
           fi
           cp -r android_overlay/* android/app/src/main/

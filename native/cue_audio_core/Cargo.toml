@@ -9,8 +9,10 @@ name = "cue_audio_core"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-cpal = "0.15"
 ringbuf = "0.4"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+cpal = "0.15"
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
