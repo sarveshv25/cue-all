@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>cue (all) — Party Jam Guest</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" />
+  <style>
+    :root { --bg:#111214; --panel:#181A1E; --border:#262930; --text:#F2F4F7; --muted:#8C929E; --accent:#FF5A1F; }
+    * { box-sizing: border-box; }
+    body { margin:0; background:var(--bg); color:var(--text); font-family:"Inter",sans-serif; padding:16px; }
+    .wrap { max-width:520px; margin:0 auto; display:flex; flex-direction:column; gap:14px; }
+    .card { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:14px; }
+    .head { display:flex; justify-content:space-between; align-items:center; }
+    .mono { font-family:"JetBrains Mono",monospace; font-variant-numeric:tabular-nums; }
+    .badge { font-size:11px; font-weight:700; padding:4px 10px; border:1px solid var(--accent); color:var(--accent); border-radius:999px; }
+    .lock-note { font-size:11.5px; color:var(--muted); margin-top:6px; }
+    h1 { margin:0; font-size:16px; }
+    h2 { margin:0 0 8px; font-size:11px; color:var(--muted); letter-spacing:0.8px; text-transform:uppercase; }
+    .row { display:flex; gap:8px; margin-bottom:10px; }
+    input { flex:1; background:#111214; color:var(--text); border:1px solid var(--border); border-radius:8px; padding:8px 10px; font-size:13px; }
+    button { background:var(--accent); color:#fff; border:none; border-radius:999px; padding:8px 14px; font-weight:600; font-size:12px; cursor:pointer; }
+    .list { display:flex; flex-direction:column; gap:6px; }
+    .item { display:flex; justify-content:space-between; align-items:center; background:#111214; border:1px solid var(--border); border-radius:8px; padding:8px 10px; font-size:13px; }
+    .item button { padding:4px 12px; font-size:11px; }
+    .sub { font-size:11px; color:var(--muted); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <div class="head">
+        <h1>cue (all) · Party Jam</h1>
+        <span id="room-badge" class="badge mono">ROOM ------</span>
+      </div>
+      <div class="lock-note">Guest View: Search &amp; recommend songs. Host playback, EQ, volumes &amp; spatial controls are locked.</div>
+    </div>
+
+    <div class="card">
+      <h2>Now Playing</h2>
+      <div id="now-playing" class="mono">Waiting for host...</div>
+    </div>
+
+    <div class="card">
+      <h2>Search &amp; Recommend Song</h2>
+      <div class="row">
+        <input id="guest-name" type="text" placeholder="Your name" value="Guest" />
+      </div>
+      <div class="row">
+        <input id="song-search" type="text" placeholder="Type any song name &amp; tap Request..." />
+        <button id="btn-request-direct">Request</button>
+      </div>
+      <div id="library-list" class="list"></div>
+    </div>
+
+    <div class="card">
+      <h2>Live Queue (Read-Only)</h2>
+      <div id="queue-list" class="list"></div>
+    </div>
+  </div>
+
+  <script>
+    const roomCode = location.pathname.split("/").pop();
+    const guestId = localStorage.getItem("cue_guest_id") || ("g-" + Math.random().toString(36).slice(2, 10));
+    localStorage.setItem("cue_guest_id", guestId);
+
+    const els = {
+      roomBadge: document.getElementById("room-badge"),
+      nowPlaying: document.getElementById("now-playing"),
+      guestName: document.getElementById("guest-name"),
+      songSearch: document.getElementById("song-search"),
+      btnRequestDirect: document.getElementById("btn-request-direct"),
+      libraryList: document.getElementById("library-list"),
+      queueList: document.getElementById("queue-list"),
+    };
+
+    async function registerGuest() {
+      await fetch("/api/jam/guest/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ guest_id: guestId, name: els.guestName.value.trim() || "Guest", room_code: roomCode }),
+      });
+    }
+
+    async function refreshGuestView() {
+      const res = await fetch(`/api/jam/guest?room_code=${encodeURIComponent(roomCode)}&guest_id=${encodeURIComponent(guestId)}`);
+      const data = await res.json();
+      if (data.kicked) {
+        els.roomBadge.textContent = "REMOVED BY HOST";
+        return;
+      }
+      els.roomBadge.textContent = data.active ? `ROOM ${data.room_code}` : "SESSION ENDED";
+      els.nowPlaying.textContent = data.now_playing ? `${data.now_playing.title} (${data.now_playing.bpm} BPM)` : "Idle";
+
+      els.queueList.innerHTML = "";
+      if ((data.queue || []).length === 0) {
+        els.queueList.innerHTML = `<div class="sub">Queue is empty. Search &amp; recommend a track above!</div>`;
+      } else {
+        data.queue.forEach((q, idx) => {
+          const div = document.createElement("div");
+          div.className = "item";
+          div.innerHTML = `<span><strong class="mono">#${idx + 1}</strong> ${q.title}</span><span class="sub">by ${q.requested_by || "Guest"}</span>`;
+          els.queueList.appendChild(div);
+        });
+      }
+    }
+
+    async function searchSongs() {
+      const q = els.songSearch.value.trim();
+      const res = await fetch(`/api/music/search?q=${encodeURIComponent(q)}&vibe=party`);
+      const data = await res.json();
+      els.libraryList.innerHTML = "";
+      (data.tracks || []).slice(0, 6).forEach(t => {
+        const div = document.createElement("div");
+        div.className = "item";
+        div.innerHTML = `<span>${t.title} <span class="sub">${t.artist}</span></span><button>Queue</button>`;
+        div.querySelector("button").onclick = () => sendRequest(t.title, t.artist, t.artwork_url, t.stream_url, t.duration_sec);
+        els.libraryList.appendChild(div);
+      });
+      if (q && (data.tracks || []).length === 0) {
+        const div = document.createElement("div");
+        div.className = "item";
+        div.innerHTML = `<span>Request "${q}"</span><button>Queue</button>`;
+        div.querySelector("button").onclick = () => sendRequest(q);
+        els.libraryList.appendChild(div);
+      }
+    }
+
+    async function sendRequest(title, artist = "Guest Request", artwork = "", uri = null, dur = 180) {
+      const name = els.guestName.value.trim() || "Guest";
+      await fetch("/api/jam/queue", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          track_title: title,
+          artist,
+          artwork_url: artwork,
+          requested_by: name,
+          guest_id: guestId,
+          external_uri: uri,
+          duration_sec: dur,
+        }),
+      });
+      els.songSearch.value = "";
+      refreshGuestView();
+    }
+
+    els.btnRequestDirect.addEventListener("click", () => {
+      const q = els.songSearch.value.trim();
+      if (q) sendRequest(q);
+    });
+    els.songSearch.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && els.songSearch.value.trim()) sendRequest(els.songSearch.value.trim());
+    });
+
+    registerGuest().then(() => {
+      refreshGuestView();
+      searchSongs();
+    });
+    setInterval(refreshGuestView, 3000);
+  </script>
+</body>
+</html>
