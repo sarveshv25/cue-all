@@ -432,7 +432,7 @@ class LoopbackCaptureWorker:
         self.device_index = device_index
         self.sample_rate = sample_rate or MIX_SAMPLE_RATE
         self.channels = max(1, channels)
-        self.ring = SPSCRingBuffer(capacity=MAX_RING_FRAMES_8MS * 2)
+        self.ring = SPSCRingBuffer(capacity=2400)
         self.asrc = CubicASRC()
         self.stream: Any = None
         self.active = False
@@ -487,7 +487,7 @@ class LoopbackCaptureWorker:
             stereo = arr[:n, :2]
         if self.sample_rate != MIX_SAMPLE_RATE:
             stereo = self.asrc.process(stereo, float(self.sample_rate), float(MIX_SAMPLE_RATE))
-        self.ring.write_tight(stereo, target_frames=288, max_frames=MAX_RING_FRAMES_8MS * 2)
+        self.ring.write_tight(stereo, target_frames=960, max_frames=1440)
         return None, pyaudio.paContinue
 
     def read_block(self, frames: int = BLOCK_FRAMES) -> np.ndarray:
@@ -1024,10 +1024,13 @@ class SpatialAudioEngine:
         return True
 
     def _apply_device_filter_to_all(self) -> None:
+        has_bt = any(d.connection_type == "bluetooth" and not d.is_hands_free for d in self.devices.values())
         for cfg in self.devices.values():
             if cfg.is_hands_free:
                 continue
-            allowed = self._matches_device_filter(cfg.device_category) and cfg.connection_type == "bluetooth"
+            allowed = self._matches_device_filter(cfg.device_category) and (
+                cfg.connection_type == "bluetooth" or not has_bt
+            )
             cfg.enabled = allowed
             if allowed and not self._is_loopback_feedback_device(cfg):
                 self._ensure_output_worker(cfg)
@@ -1124,6 +1127,8 @@ class SpatialAudioEngine:
         mmcss_handle = promote_realtime_thread("Pro Audio")
         block_duration = float(BLOCK_FRAMES) / float(MIX_SAMPLE_RATE)
         next_tick = time.perf_counter()
+        prev_master_vol = 0.0 if self.system_config.muted else float(self.system_config.volume)
+        prev_device_vols: dict[str, float] = {}
 
         try:
             while not self._stop_event.is_set():
@@ -1143,10 +1148,15 @@ class SpatialAudioEngine:
                         else np.zeros((BLOCK_FRAMES, 2), dtype=np.float32)
                     )
                     master_eq_out = self.master_eq.process(raw_block)
-                    if self.system_config.muted:
+                    target_master_vol = 0.0 if self.system_config.muted else float(self.system_config.volume)
+                    if abs(target_master_vol - prev_master_vol) > 1e-4:
+                        ramp = np.linspace(prev_master_vol, target_master_vol, BLOCK_FRAMES, dtype=np.float32)[:, None]
+                        master_clean = brickwall_limit(master_eq_out * ramp, ceiling_db=-0.3)
+                    elif target_master_vol == 0.0:
                         master_clean = np.zeros_like(master_eq_out)
                     else:
-                        master_clean = brickwall_limit(master_eq_out * float(self.system_config.volume), ceiling_db=-0.3)
+                        master_clean = brickwall_limit(master_eq_out * target_master_vol, ceiling_db=-0.3)
+                    prev_master_vol = target_master_vol
                     self.master_peak = round(
                         float(np.max(np.abs(master_clean))) if master_clean.size else 0.0,
                         3,
@@ -1170,7 +1180,9 @@ class SpatialAudioEngine:
                             cfg.peak_level = 0.0
                             continue
 
-                        if cfg.muted or (any_solo and not cfg.solo):
+                        target_dev_vol = 0.0 if (cfg.muted or (any_solo and not cfg.solo)) else float(cfg.volume)
+                        prev_dev_vol = prev_device_vols.get(cfg.id, target_dev_vol)
+                        if target_dev_vol == 0.0 and prev_dev_vol == 0.0:
                             dev_block = np.zeros((BLOCK_FRAMES, 2), dtype=np.float32)
                         else:
                             dsp = self.device_dsp[cfg.id]
@@ -1187,7 +1199,12 @@ class SpatialAudioEngine:
                             eq_out = dsp.eq.process(spat)
                             total_delay_ms = min(250.0, float(cfg.delay_ms) + float(cfg.compensating_delay_ms))
                             aligned = dsp.delay.process(eq_out, total_delay_ms)
-                            dev_block = brickwall_limit(aligned * float(cfg.volume), ceiling_db=-0.3)
+                            if abs(target_dev_vol - prev_dev_vol) > 1e-4:
+                                dev_ramp = np.linspace(prev_dev_vol, target_dev_vol, BLOCK_FRAMES, dtype=np.float32)[:, None]
+                                dev_block = brickwall_limit(aligned * dev_ramp, ceiling_db=-0.3)
+                            else:
+                                dev_block = brickwall_limit(aligned * target_dev_vol, ceiling_db=-0.3)
+                        prev_device_vols[cfg.id] = target_dev_vol
 
                         cfg.peak_level = round(float(np.max(np.abs(dev_block))) if dev_block.size else 0.0, 3)
                         cfg.buffer_health_ms = worker.push_mix_block(dev_block)

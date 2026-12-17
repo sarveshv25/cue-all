@@ -1,19 +1,28 @@
 :root {
-  --bg: #0D0E11;
-  --glass: rgba(25, 28, 35, 0.56);
-  --glass-hi: rgba(34, 38, 48, 0.72);
-  --glass-pop: rgba(20, 23, 30, 0.90);
+  --bg: #0A0B0E;
+  --glass: rgba(22, 25, 33, 0.58);
+  --glass-hi: rgba(34, 38, 49, 0.74);
+  --glass-pop: rgba(18, 20, 27, 0.92);
   --border: rgba(255, 255, 255, 0.11);
   --border-hi: rgba(255, 255, 255, 0.22);
-  --text: #F2F4F7;
-  --muted: #9AA0AE;
+  --text: #F3F4F6;
+  --muted: #9399A6;
   --accent: #FF5A1F;
   --green: #2ECC71;
   --amber: #F59E0B;
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-* { box-sizing: border-box; }
+* {
+  box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+}
+
+*::-webkit-scrollbar { width: 5px; height: 5px; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.16); border-radius: 999px; }
+*::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.28); }
 
 body {
   margin: 0;
@@ -30,9 +39,10 @@ body {
   inset: 0;
   z-index: -1;
   background:
-    radial-gradient(circle at 20% 15%, rgba(255, 90, 31, 0.14) 0%, transparent 45%),
-    radial-gradient(circle at 82% 80%, rgba(46, 204, 113, 0.07) 0%, transparent 46%),
-    #0D0E11;
+    radial-gradient(circle at 18% 12%, rgba(255, 90, 31, 0.13) 0%, transparent 42%),
+    radial-gradient(circle at 84% 82%, rgba(46, 204, 113, 0.08) 0%, transparent 44%),
+    radial-gradient(circle at 50% 45%, rgba(255, 255, 255, 0.025) 0%, transparent 60%),
+    #0A0B0E;
 }
 
 .mono, .mono-val {
@@ -42,24 +52,24 @@ body {
 
 .glass-panel {
   background: var(--glass);
-  backdrop-filter: blur(26px) saturate(160%);
-  -webkit-backdrop-filter: blur(26px) saturate(160%);
+  backdrop-filter: blur(28px) saturate(165%);
+  -webkit-backdrop-filter: blur(28px) saturate(165%);
   border: 1px solid var(--border);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 18px 42px rgba(0, 0, 0, 0.42);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10), 0 18px 44px rgba(0, 0, 0, 0.48);
   border-radius: 18px;
 }
 
 .glass-popover {
   background: var(--glass-pop);
-  backdrop-filter: blur(30px) saturate(170%);
-  -webkit-backdrop-filter: blur(30px) saturate(170%);
+  backdrop-filter: blur(32px) saturate(175%);
+  -webkit-backdrop-filter: blur(32px) saturate(175%);
   border: 1px solid var(--border-hi);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 20px 50px rgba(0, 0, 0, 0.65);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 22px 54px rgba(0, 0, 0, 0.72);
   border-radius: 14px;
 }
 
 .glass-pill {
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.055);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
   border: 1px solid var(--border);
@@ -79,7 +89,7 @@ button:active, .seg-btn:active {
 .splash-screen {
   position: fixed;
   inset: 0;
-  background: rgba(11, 12, 15, 0.96);
+  background: rgba(10, 11, 14, 0.96);
   display: grid;
   place-items: center;
   z-index: 999;
@@ -124,18 +134,20 @@ button:active, .seg-btn:active {
 .splash-bar-fill { width: 0%; height: 100%; background: var(--accent); transition: width 0.12s linear; }
 .splash-pct { font-size: 11px; color: var(--muted); }
 
-/* Layout Shell */
+/* Desktop Locked Viewport Shell (Prevents Drawer Overflow Behind Bottom Bar) */
 .cue-shell {
   display: flex;
   flex-direction: column;
-  min-height: 100vh;
-  max-width: 1260px;
+  height: 100vh;
+  max-width: 1280px;
   margin: 0 auto;
-  padding: max(16px, env(safe-area-inset-top)) 22px max(16px, env(safe-area-inset-bottom));
-  gap: 14px;
+  padding: max(14px, env(safe-area-inset-top)) 22px max(14px, env(safe-area-inset-bottom));
+  gap: 12px;
+  overflow: hidden;
 }
 
 .topbar {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -222,7 +234,7 @@ button:active, .seg-btn:active {
 .seg-btn.active { background: rgba(255, 255, 255, 0.16); color: var(--text); }
 
 .btn-glass-sm {
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.075);
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 999px;
@@ -230,6 +242,7 @@ button:active, .seg-btn:active {
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
+  white-space: nowrap;
 }
 .btn-glass-sm:hover { background: rgba(255, 255, 255, 0.14); border-color: var(--border-hi); }
 .btn-subzero-accent.active { background: rgba(255, 90, 31, 0.25); border-color: var(--accent); }
@@ -243,14 +256,17 @@ button:active, .seg-btn:active {
   font-size: 12px;
   font-weight: 700;
   cursor: pointer;
+  white-space: nowrap;
 }
 
 /* Main Stage & SubZero Split */
 .workspace-grid {
   flex: 1;
+  min-height: 0;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 14px;
+  overflow: hidden;
 }
 
 .workspace-grid.chat-open {
@@ -260,16 +276,19 @@ button:active, .seg-btn:active {
 .center-stage {
   display: grid;
   grid-template-columns: 1.05fr 0.95fr;
-  gap: 16px;
+  gap: 14px;
   min-width: 0;
+  min-height: 0;
 }
 
 .stage-card {
   padding: 18px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
   min-width: 0;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .spatial-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
@@ -278,18 +297,19 @@ button:active, .seg-btn:active {
 
 .radar-wrap {
   flex: 1;
+  min-height: 0;
   display: flex;
   justify-content: center;
   align-items: center;
-  background: rgba(0, 0, 0, 0.26);
+  background: radial-gradient(circle at center, rgba(255, 255, 255, 0.025) 0%, rgba(0, 0, 0, 0.34) 75%);
   border: 1px solid var(--border);
   border-radius: 14px;
   padding: 10px;
 }
 
-#room-canvas { width: 100%; max-width: 520px; height: auto; aspect-ratio: 520 / 330; cursor: grab; touch-action: none; }
+#room-canvas { width: 100%; max-width: 520px; max-height: 100%; height: auto; aspect-ratio: 520 / 330; cursor: grab; touch-action: none; }
 
-.devices-list { display: flex; flex-direction: column; gap: 8px; max-height: 360px; overflow-y: auto; }
+.devices-list { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; padding-right: 2px; }
 
 .device-pill-row {
   display: flex;
@@ -320,16 +340,19 @@ button:active, .seg-btn:active {
 
 .link-btn-pill.linked { background: var(--accent); border-color: var(--accent); color: #fff; }
 
-/* SubZero Glass Chat Drawer */
+/* SubZero Glass Chat Drawer (Contained Strictly Inside Grid Row!) */
 .subzero-drawer {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 16px;
-  max-height: calc(100vh - 150px);
+  padding: 14px 16px;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .drawer-header {
+  flex-shrink: 0;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -339,9 +362,10 @@ button:active, .seg-btn:active {
 }
 
 .drawer-title { font-size: 15px; font-weight: 700; }
-.cap-engine-row { display: flex; gap: 6px; }
+.cap-engine-row { flex-shrink: 0; display: flex; gap: 6px; }
 
 .chat-mode-strip {
+  flex-shrink: 0;
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 4px;
@@ -356,15 +380,24 @@ button:active, .seg-btn:active {
   color: var(--muted);
   border: none;
   border-radius: 999px;
-  padding: 5px 6px;
-  font-size: 11px;
+  padding: 6px 8px;
+  font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
+  white-space: nowrap;
 }
 
 .mode-tab.active { background: rgba(255, 255, 255, 0.14); color: var(--text); }
 
-.chat-messages { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; min-height: 180px; }
+.chat-messages {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-right: 4px;
+}
 
 .chat-msg {
   max-width: 92%;
@@ -380,14 +413,14 @@ button:active, .seg-btn:active {
 .chat-msg.user { align-self: flex-end; background: rgba(255, 90, 31, 0.18); border-color: rgba(255, 90, 31, 0.35); }
 .chat-msg-meta { display: block; margin-top: 4px; font-size: 10px; color: var(--muted); }
 
-.ideas-box { border-top: 1px solid var(--border); padding-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.ideas-box { flex-shrink: 0; border-top: 1px solid var(--border); padding-top: 8px; display: flex; flex-direction: column; gap: 6px; }
 .ideas-box-head { display: flex; justify-content: space-between; }
-.ideas-list { display: flex; flex-direction: column; gap: 4px; max-height: 90px; overflow-y: auto; }
+.ideas-list { display: flex; flex-direction: column; gap: 4px; max-height: 82px; overflow-y: auto; padding-right: 2px; }
 .idea-entry { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 8px; background: rgba(0, 0, 0, 0.25); font-size: 11px; }
 .idea-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .idea-link { color: var(--accent); text-decoration: none; flex-shrink: 0; }
 
-.chat-input-bar { display: flex; gap: 6px; padding-top: 6px; border-top: 1px solid var(--border); }
+.chat-input-bar { flex-shrink: 0; display: flex; gap: 6px; padding-top: 8px; border-top: 1px solid var(--border); }
 
 .text-input {
   flex: 1;
@@ -404,12 +437,15 @@ button:active, .seg-btn:active {
 
 /* Bottom Glass Bar (Scroll Wheel Ready) */
 .bottom-bar {
+  flex-shrink: 0;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 14px;
   padding: 10px 18px;
+  position: relative;
+  z-index: 45;
 }
 
 .bottom-master { display: flex; align-items: center; gap: 10px; padding: 2px 6px; border-radius: 999px; }
@@ -466,9 +502,11 @@ button:active, .seg-btn:active {
 .eq-freq, .eq-db { font-family: "JetBrains Mono", monospace; font-size: 9.5px; color: var(--muted); }
 
 .hidden { display: none !important; }
-.toast { position: fixed; bottom: 20px; right: 20px; padding: 9px 14px; font-size: 12.5px; z-index: 200; }
+.toast { position: fixed; bottom: 72px; right: 20px; padding: 9px 14px; font-size: 12.5px; z-index: 200; }
 
 @media (max-width: 1020px) {
+  .cue-shell { height: auto; min-height: 100vh; overflow: visible; }
+  .workspace-grid { overflow: visible; }
   .workspace-grid.chat-open { grid-template-columns: minmax(0, 1fr); }
   .center-stage { grid-template-columns: 1fr; }
   .subzero-drawer {
@@ -476,6 +514,7 @@ button:active, .seg-btn:active {
     left: 12px;
     right: 12px;
     bottom: max(12px, env(safe-area-inset-bottom));
+    height: auto;
     max-height: 62vh;
     z-index: 90;
   }

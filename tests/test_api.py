@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.bluetooth import (
@@ -9,8 +10,22 @@ from app.bluetooth import (
     infer_codec_label,
 )
 from app.dsp import SpeakerDSPState
-from app.main import app, get_engine
+import app.main as main_mod
 from app.models import DeviceConfig, SpeakerPosition, SpeakerRole
+
+
+@pytest.fixture(autouse=True)
+def _isolated_data_dir(tmp_path, monkeypatch):
+    monkeypatch.setattr(main_mod, "DATA_DIR", tmp_path)
+    main_mod.engine = None
+    yield
+    if main_mod.engine is not None:
+        main_mod.engine.shutdown()
+        main_mod.engine = None
+
+
+app = main_mod.app
+get_engine = main_mod.get_engine
 
 
 def _inject_mock_devices() -> list[str]:
