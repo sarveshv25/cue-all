@@ -455,6 +455,22 @@ button:active, .seg-btn:active {
 .bottom-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .bottom-device-vols { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 
+.btn-github-star {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  text-decoration: none;
+  color: var(--text);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+.btn-github-star:hover {
+  border-color: rgba(255, 85, 0, 0.55);
+  background: rgba(255, 85, 0, 0.12);
+}
+.btn-github-star .star-glyph { color: #ff8a3d; font-size: 12px; line-height: 1; }
+.github-inline-link { color: var(--accent); text-decoration: none; }
+.github-inline-link:hover { text-decoration: underline; }
+
 .dev-vol-chip {
   display: flex;
   align-items: center;
