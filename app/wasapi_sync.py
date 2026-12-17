@@ -531,18 +531,16 @@ class WasapiSharedEventStream:
                     if _com_call(local_ac, 6, ctypes.c_long, (ctypes.POINTER(wt.UINT), ctypes.byref(pad))) != 0:
                         continue
                     avail = self.buffer_frames - int(pad.value)
-                    # Keep incremental pulls bounded cleanly inside our 8ms (384f) SPSC window cadence
-                    target_pull = min(avail, 384)
-                    if target_pull < 64 and int(pad.value) > 128:
-                        continue
-                    to_write = max(0, min(target_pull, scratch.shape[0]))
-                    if to_write == 0:
+                    ring_avail = self.ring.buffered_frames()
+                    to_write = min(avail, ring_avail, 384)
+                    if to_write <= 0:
+                        warmup_wakes += 1
+                        if int(pad.value) <= 192 and warmup_wakes > 10:
+                            self.xrun_count += 1
                         continue
 
-                    _, underrun = self.ring.read_into(scratch, to_write, smooth_underrun=True)
+                    _, _ = self.ring.read_into(scratch, to_write, smooth_underrun=False)
                     warmup_wakes += 1
-                    if underrun and warmup_wakes > 6:
-                        self.xrun_count += 1
 
                     view = scratch[:to_write]
                     data_ptr = ctypes.c_void_p()

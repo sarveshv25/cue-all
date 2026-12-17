@@ -1,9 +1,9 @@
-//! cue (all) Native Zero-Skew Audio Core
-//! - Unified 48.0 kHz / 32-bit Float pipeline
+//! cue (all) Native Zero-Skew System-Loopback Router
+//! - Single Source: System Audio Loopback (WASAPI Loopback / CoreAudio Tap / Android AudioPlaybackCapture)
+//! - Unified 48.0 kHz / 32-bit Float pipeline with Catmull-Rom Cubic ASRC
 //! - Hard 8 ms (384 frames @ 48.0 kHz) lock-free SPSC circular buffer per endpoint
-//! - Real-time 4-point Catmull-Rom Cubic ASRC (44.1 kHz <-> 48.0 kHz + ±0.05% clock lock)
 //! - Zero-latency -0.3 dBFS brickwall tanh peak limiter
-//! - 25 ms hardware presentation clock polling with sub-millisecond delay compensation
+//! - 25 ms hardware presentation clock polling & sub-millisecond fractional delay alignment
 
 use std::collections::VecDeque;
 use std::sync::{
@@ -13,7 +13,7 @@ use std::sync::{
 use std::time::Duration;
 
 #[cfg(not(target_os = "android"))]
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::traits::{DeviceTrait, StreamTrait};
 #[cfg(not(target_os = "android"))]
 use cpal::{BufferSize, SampleFormat, SampleRate, StreamConfig};
 #[cfg(not(target_os = "android"))]
@@ -143,12 +143,12 @@ impl FractionalDelayLine {
 pub struct EndpointSyncState {
     pub name: String,
     pub hw_latency_ms: f32,
-    pub comp_delay_ms: AtomicU32, // stored as f32 bits
-    pub micro_ratio: AtomicU32,   // stored as f32 bits ([0.9995, 1.0005])
+    pub comp_delay_ms: AtomicU32,
+    pub micro_ratio: AtomicU32,
     pub frames_played: AtomicU64,
 }
 
-/// Starts native shared-event 48.0 kHz Float32 output router across active cpal endpoints + 25ms sync monitor.
+/// Starts 25ms autonomous sync monitor aligning faster hardware endpoints to slowest presentation clock.
 pub fn spawn_zero_skew_sync_monitor(
     endpoints: Arc<Mutex<Vec<Arc<EndpointSyncState>>>>,
     stop_flag: Arc<AtomicBool>,
@@ -179,17 +179,22 @@ pub fn open_unified_48k_stream(device: &cpal::Device) -> Result<(cpal::Stream, r
     };
     let rb = HeapRb::<[f32; 2]>::new(MAX_RING_FRAMES_8MS * 2);
     let (prod, mut cons) = rb.split();
+    let mut last_frame = [0.0_f32; 2];
     let stream = device
         .build_output_stream(
             &config,
             move |data: &mut [f32], _| {
                 for frame in data.chunks_exact_mut(2) {
                     if let Some(s) = cons.try_pop() {
+                        last_frame = s;
                         frame[0] = s[0];
                         frame[1] = s[1];
                     } else {
-                        frame[0] = 0.0;
-                        frame[1] = 0.0;
+                        // Damped micro-frame interpolation across jitter gaps
+                        last_frame[0] *= 0.85;
+                        last_frame[1] *= 0.85;
+                        frame[0] = last_frame[0];
+                        frame[1] = last_frame[1];
                     }
                 }
             },

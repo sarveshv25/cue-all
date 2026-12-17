@@ -2,12 +2,45 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from .models import BluetoothDeviceInfo
 
 
+def extract_mac_from_instance_id(instance_id: str) -> str:
+    """Extract formatted Bluetooth MAC address from Windows PnP DEV_<HEX12> instance ID."""
+    match = re.search(r"DEV_([0-9A-Fa-f]{12})", instance_id or "")
+    if not match:
+        return ""
+    raw = match.group(1).upper()
+    return ":".join(raw[i : i + 2] for i in range(0, 12, 2))
+
+
+def infer_codec_label(name: str, connection_type: str, instance_id: str = "") -> str:
+    """Infer user-facing A2DP / LE Audio / USB / Wired transport codec label."""
+    low = (name or "").lower()
+    iid_low = (instance_id or "").lower()
+    if connection_type == "bluetooth":
+        if "bthle" in iid_low or "le audio" in low:
+            return "LC3 · BLE"
+        if "ldac" in low:
+            return "LDAC"
+        if "aptx" in low:
+            return "aptX"
+        if any(tok in low for tok in ("airpods", "buds", "airdopes", "jbl", "sony", "wh-1000", "wf-1000", "beats", "bose")):
+            return "AAC"
+        return "A2DP"
+    if connection_type == "usb":
+        return "USB PCM"
+    if connection_type == "hdmi":
+        return "HDMI LPCM"
+    if connection_type == "wired":
+        return "PCM"
+    return "PCM"
+
+
 def classify_device_name(name: str, known_bt_names: set[str] | None = None) -> tuple[str, bool]:
-    """Infer connection type and whether endpoint is low-quality Bluetooth Hands-Free."""
+    """Infer connection type and whether endpoint is low-quality Bluetooth Hands-Free (HFP/SCO)."""
     lower = name.lower()
     is_hands_free = any(
         token in lower
@@ -88,7 +121,9 @@ def classify_device_category(name: str) -> str:
 
 
 def list_windows_bluetooth_audio_devices() -> list[BluetoothDeviceInfo]:
-    """Query Windows PnP Bluetooth paired/connected devices with real IsConnected state."""
+    """Query Windows PnP Bluetooth paired/connected devices with real IsConnected state & MAC."""
+    if os.name != "nt":
+        return []
     ps_script = r"""
 $btDevs = Get-PnpDevice -Class Bluetooth -ErrorAction SilentlyContinue |
   Where-Object { $_.InstanceId -like 'BTHENUM\DEV_*' -or $_.InstanceId -like 'BTHLE\DEV_*' }
@@ -131,16 +166,18 @@ $results | ConvertTo-Json -Compress
             if any(skip in lower for skip in ("enumerator", "avrcp", "adapter", "radio", "gatt", "transport")):
                 continue
             seen.add(name)
+            iid = str(item.get("InstanceId") or "")
             connected = bool(item.get("Connected", False))
             results.append(
                 BluetoothDeviceInfo(
                     name=name,
                     status="Connected" if connected else "Paired",
-                    instance_id=str(item.get("InstanceId") or ""),
+                    instance_id=iid,
+                    mac_address=extract_mac_from_instance_id(iid),
+                    codec_hint=infer_codec_label(name, "bluetooth", iid),
                     present=connected,
                 )
             )
-        # Sort connected devices first
         results.sort(key=lambda d: (not d.present, d.name.lower()))
         return results
     except Exception:

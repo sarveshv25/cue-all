@@ -3,257 +3,357 @@ from __future__ import annotations
 import datetime
 import json
 import sqlite3
+import subprocess
 import threading
-import time
+import urllib.parse
+import uuid
 from pathlib import Path
 from typing import Any
 
-from .models import StarterPlaylist, SubZeroSignalRequest, SubZeroTasteProfile
+from .models import SubZeroChatMessage, SubZeroIdeaItem
 
 
-# Curated genre playlists exposed in SubZero UI so DJs/users pick exact songs cleanly
-GENRE_CATALOG: list[dict[str, Any]] = [
-    {"id": "foryou", "label": "For You", "vibe": "party", "bpm": 122.0, "energy": 0.72, "query": "top hits dance party"},
-    {"id": "bollywood", "label": "Bollywood", "vibe": "bollywood", "bpm": 124.0, "energy": 0.85, "query": "arijit singh pritam bollywood party"},
-    {"id": "pop", "label": "Pop Hits", "vibe": "pop", "bpm": 118.0, "energy": 0.76, "query": "weeknd dua lipa pop hits"},
-    {"id": "edm", "label": "EDM / House", "vibe": "edm", "bpm": 128.0, "energy": 0.88, "query": "calvin harris fred again house edm"},
-    {"id": "hiphop", "label": "Hip-Hop", "vibe": "hiphop", "bpm": 98.0, "energy": 0.75, "query": "drake travis scott hip hop"},
-    {"id": "party", "label": "Club / Party", "vibe": "party", "bpm": 126.0, "energy": 0.88, "query": "pitbull club party remix"},
-    {"id": "chill", "label": "Chill / Lo-Fi", "vibe": "chill", "bpm": 92.0, "energy": 0.38, "query": "lofi chill beats ambient"},
-    {"id": "rock", "label": "Rock / Indie", "vibe": "rock", "bpm": 120.0, "energy": 0.74, "query": "arctic monkeys imagine dragons"},
-]
+GITHUB_REPO = "sarveshv25/cue-all"
 
 
-class SubZeroEngine:
-    """Lightweight SQLite-backed AI music recommender & multi-genre playlist curator.
+class SubZeroChatbot:
+    """Interactive technical support, latency telemetry assistant, and structured feedback logger."""
 
-    Uses an in-memory cached taste profile so telemetry / UI reads have zero SQLite overhead.
-    """
-
-    def __init__(self, db_path: Path) -> None:
+    def __init__(self, db_path: Path, json_log_path: Path) -> None:
         self.db_path = db_path
+        self.json_log_path = json_log_path
         self._lock = threading.RLock()
-        self._suppressed_genres: set[str] = set()
-        self._suppressed_bpm_buckets: set[int] = set()
-        self._suppressed_titles: set[str] = set()
-        self._cached_profile: SubZeroTasteProfile = SubZeroTasteProfile()
-        self._init_db()
+        self._init_storage()
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         conn.row_factory = sqlite3.Row
         return conn
 
-    def _init_db(self) -> None:
+    def _init_storage(self) -> None:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         with self._lock, self._connect() as conn:
             conn.execute(
                 """
-                CREATE TABLE IF NOT EXISTS taste_profile (
-                    id INTEGER PRIMARY KEY CHECK (id = 1),
-                    preferred_bpm REAL NOT NULL DEFAULT 122.0,
-                    preferred_energy REAL NOT NULL DEFAULT 0.68,
-                    genre_weights TEXT NOT NULL DEFAULT '{}',
-                    artist_weights TEXT NOT NULL DEFAULT '{}',
-                    total_signals INTEGER NOT NULL DEFAULT 0
+                CREATE TABLE IF NOT EXISTS chat_messages (
+                    id TEXT PRIMARY KEY,
+                    role TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    timestamp TEXT NOT NULL,
+                    saved_log_id TEXT
                 )
                 """
             )
             conn.execute(
                 """
-                CREATE TABLE IF NOT EXISTS taste_events (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    ts REAL NOT NULL,
-                    title TEXT,
-                    artist TEXT,
-                    genre TEXT,
-                    bpm REAL,
-                    energy REAL,
-                    weight INTEGER
+                CREATE TABLE IF NOT EXISTS feedback_entries (
+                    id TEXT PRIMARY KEY,
+                    timestamp TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    skew_ms REAL NOT NULL DEFAULT 0.0,
+                    dsp_latency_ms REAL NOT NULL DEFAULT 0.0,
+                    xrun_count INTEGER NOT NULL DEFAULT 0,
+                    linked_devices TEXT NOT NULL DEFAULT '[]',
+                    github_issue_url TEXT
                 )
                 """
             )
-            cur = conn.execute("SELECT COUNT(*) AS cnt FROM taste_profile WHERE id = 1").fetchone()
-            if cur and cur["cnt"] == 0:
+            cnt = conn.execute("SELECT COUNT(*) AS c FROM chat_messages").fetchone()["c"]
+            if cnt == 0:
+                welcome = (
+                    "SubZero online. Ask about 48.0 kHz clock sync, A2DP setup, or share a latency report or feature idea — "
+                    "I log feedback directly with live engine telemetry."
+                )
                 conn.execute(
-                    "INSERT INTO taste_profile (id, preferred_bpm, preferred_energy, genre_weights, artist_weights, total_signals) "
-                    "VALUES (1, 122.0, 0.68, ?, ?, 0)",
-                    (json.dumps({"party": 1.0, "edm": 1.0}), json.dumps({})),
+                    "INSERT INTO chat_messages (id, role, category, content, timestamp, saved_log_id) VALUES (?, 'assistant', 'question', ?, ?, NULL)",
+                    (f"msg-{uuid.uuid4().hex[:8]}", welcome, self._now_iso()),
                 )
             conn.commit()
-            self._reload_profile_cache(conn)
+        self._sync_json_export()
 
-    def _reload_profile_cache(self, conn: sqlite3.Connection) -> None:
-        row = conn.execute("SELECT * FROM taste_profile WHERE id = 1").fetchone()
-        if not row:
-            self._cached_profile = SubZeroTasteProfile()
-            return
-        self._cached_profile = SubZeroTasteProfile(
-            preferred_bpm=round(float(row["preferred_bpm"]), 1),
-            preferred_energy=round(float(row["preferred_energy"]), 3),
-            genre_weights=json.loads(row["genre_weights"] or "{}"),
-            favorite_artists=json.loads(row["artist_weights"] or "{}"),
-            suppressed_genres=sorted(self._suppressed_genres),
-            total_signals=int(row["total_signals"]),
+    @staticmethod
+    def _now_iso() -> str:
+        return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat()
+
+    @staticmethod
+    def _classify_message(text: str, requested_category: str) -> str:
+        if requested_category in ("question", "latency", "idea"):
+            return requested_category
+        low = text.lower()
+        if any(tok in low for tok in ("idea:", "feature", "add ", "support ", "wish ", "could you", "suggestion", "roadmap")):
+            return "idea"
+        if any(tok in low for tok in ("lag", "delay", "drift", "skew", "crackle", "static", "stutter", "out of sync", "cutout", "latency", "echo")):
+            return "latency"
+        return "question"
+
+    def _build_github_issue_url(self, category: str, text: str, telemetry: dict[str, Any]) -> str:
+        prefix = "[Feature Idea]" if category == "idea" else "[Latency Report]"
+        title = f"{prefix} {text[:72].strip()}"
+        linked = telemetry.get("linked_devices") or []
+        body = (
+            f"### Category\n{category}\n\n"
+            f"### User Notes\n{text}\n\n"
+            f"### Live Engine Telemetry\n"
+            f"- Inter-device skew: {telemetry.get('skew_ms', 0.0)} ms\n"
+            f"- DSP latency: {telemetry.get('dsp_latency_ms', 0.0)} ms\n"
+            f"- XRuns: {telemetry.get('xrun_count', 0)}\n"
+            f"- Linked devices: {', '.join(linked) if linked else 'None'}\n"
+        )
+        qs = urllib.parse.urlencode({"title": title, "body": body})
+        return f"https://github.com/{GITHUB_REPO}/issues/new?{qs}"
+
+    def _try_gh_issue_create(self, category: str, text: str, telemetry: dict[str, Any]) -> str | None:
+        prefix = "[Feature Idea]" if category == "idea" else "[Latency Report]"
+        title = f"{prefix} {text[:72].strip()}"
+        linked = telemetry.get("linked_devices") or []
+        body = (
+            f"Submitted via cue (all) SubZero Chatbot\n\n"
+            f"{text}\n\n"
+            f"Telemetry: skew={telemetry.get('skew_ms', 0.0)}ms | "
+            f"dsp={telemetry.get('dsp_latency_ms', 0.0)}ms | "
+            f"xruns={telemetry.get('xrun_count', 0)} | "
+            f"devices={', '.join(linked) or 'none'}"
+        )
+        try:
+            res = subprocess.run(
+                ["gh", "issue", "create", "-R", GITHUB_REPO, "--title", title, "--body", body],
+                capture_output=True,
+                text=True,
+                timeout=8,
+                check=False,
+            )
+            out = (res.stdout or "").strip()
+            if res.returncode == 0 and out.startswith("https://"):
+                return out.splitlines()[-1].strip()
+        except Exception:
+            pass
+        return None
+
+    def _sync_json_export(self) -> None:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT * FROM feedback_entries ORDER BY timestamp DESC LIMIT 100").fetchall()
+            items = [
+                {
+                    "id": r["id"],
+                    "timestamp": r["timestamp"],
+                    "category": r["category"],
+                    "text": r["text"],
+                    "skew_ms": r["skew_ms"],
+                    "dsp_latency_ms": r["dsp_latency_ms"],
+                    "xrun_count": r["xrun_count"],
+                    "linked_devices": json.loads(r["linked_devices"] or "[]"),
+                    "github_issue_url": r["github_issue_url"],
+                }
+                for r in rows
+            ]
+        self.json_log_path.parent.mkdir(parents=True, exist_ok=True)
+        self.json_log_path.write_text(json.dumps({"entries": items}, indent=2), encoding="utf-8")
+
+    def _compose_reply(
+        self,
+        text: str,
+        category: str,
+        telemetry: dict[str, Any],
+        saved_entry: SubZeroIdeaItem | None,
+    ) -> str:
+        low = text.lower()
+        skew = float(telemetry.get("skew_ms", 0.0))
+        dsp_ms = float(telemetry.get("dsp_latency_ms", 0.0))
+        xruns = int(telemetry.get("xrun_count", 0))
+        hfp_ok = bool(telemetry.get("hfp_protected", True))
+        devices = telemetry.get("devices") or []
+        linked = [d for d in devices if d.get("enabled")]
+        capture_active = bool(telemetry.get("capture_active", False))
+
+        if category == "idea" and saved_entry:
+            return (
+                f"Logged feature idea ({saved_entry.id}) to the structured feedback log"
+                + (f" and opened GitHub issue." if saved_entry.github_issue_url and "/issues/new" not in saved_entry.github_issue_url else " (use the GitHub link badge to file as an issue anytime).")
+                + f" Captured with live state: {len(linked)} linked device(s), {skew:.1f} ms skew."
+            )
+
+        if category == "latency" and saved_entry:
+            diag_parts = [
+                f"Saved latency report ({saved_entry.id}) with live diagnostics:",
+                f"skew {skew:.1f} ms, DSP {dsp_ms:.2f} ms, XRuns {xruns}, HFP shield {'locked' if hfp_ok else 'off'}.",
+            ]
+            if any(d.get("native_sample_rate", 48000) != 48000 for d in linked):
+                diag_parts.append("Cubic ASRC is actively resampling 44.1 kHz earbuds onto 48.0 kHz.")
+            if not capture_active:
+                diag_parts.append("System Loopback is currently idle until OS audio plays or a loopback endpoint is active.")
+            diag_parts.append("Per-device ring buffers remain clamped at 8.0 ms (384 frames) to prevent static buildup.")
+            return " ".join(diag_parts)
+
+        # General setup / architecture Q&A grounded in live engine state
+        if any(k in low for k in ("volume", "loud", "quiet", "mute")):
+            return (
+                "Volume is 100% hardware-controlled. Use the physical buttons on each connected Bluetooth speaker/earbud "
+                "or your OS system volume so the 48.0 kHz Float32 router keeps unity gain and headroom clean."
+            )
+        if any(k in low for k in ("hfp", "hands", "call", "codec", "aac", "mic", "static", "crackle")):
+            return (
+                f"Bluetooth HFP/SCO telephony profiles are automatically muted ({'A2DP Locked' if hfp_ok else 'Standby'}) "
+                "so radio bandwidth stays dedicated to stereo A2DP, paired with an 8 ms SPSC cap and -0.3 dBFS brickwall limiter."
+            )
+        if any(k in low for k in ("android", "phone", "apk", "ota", "mobile")):
+            return (
+                "Android builds run through Capacitor + native CueAllAudio HFP shield & GitHub Pages Live OTA. "
+                "On Android 10+, use AudioPlaybackCapture for system audio routing or pair Dual-A2DP / LE Audio outputs."
+            )
+        if any(k in low for k in ("status", "sync", "device", "bluetooth", "rate", "khz", "latency", "how")):
+            summary_devs = ", ".join(
+                f"{d.get('name')} ({d.get('codec_label', 'A2DP')} · {(d.get('native_sample_rate', 48000)/1000):.1f}→48k · +{d.get('compensating_delay_ms', 0):.0f}ms)"
+                for d in linked
+            ) or "none linked yet"
+            return (
+                f"Live status: Sync {'Locked' if skew < 0.35 else 'Aligning'} at {skew:.1f} ms skew, "
+                f"DSP {dsp_ms:.2f} ms, 48.0 kHz Float32 Cubic ASRC (8 ms / 384-frame ring cap, 25 ms hardware clock poll). "
+                f"Linked: {summary_devs}."
+            )
+
+        return (
+            f"Ready ({len(linked)} linked · {skew:.1f} ms skew · 48.0 kHz). "
+            "Ask about hardware sync, sample-rate conversion, Android setup, or switch to Feature Idea / Latency Report to save structured logs."
         )
 
-    def get_genres(self) -> list[dict[str, Any]]:
-        return GENRE_CATALOG
+    def handle_chat(
+        self,
+        message: str,
+        category: str = "auto",
+        telemetry: dict[str, Any] | None = None,
+        sync_to_github: bool = False,
+    ) -> dict[str, Any]:
+        text = message.strip()
+        tel = telemetry or {}
+        resolved_cat = self._classify_message(text, category)
+        now_iso = self._now_iso()
 
-    def get_starter_playlists(self, hour: int | None = None) -> list[StarterPlaylist]:
-        if hour is None:
-            hour = datetime.datetime.now().hour
-        slot = "late_night" if (22 <= hour or hour < 5) else ("evening_party" if 17 <= hour < 22 else "daytime")
-        return [
-            StarterPlaylist(
-                id="bass_bollywood_club",
-                title="Bollywood & Party Club",
-                subtitle="High-energy 126 BPM party hits & remixes",
-                vibe="bollywood",
-                target_bpm=126.0,
-                target_energy=0.86,
-                time_slot=slot,
-            ),
-            StarterPlaylist(
-                id="high_energy_rave",
-                title="EDM, House & Rave",
-                subtitle="Driving 130 BPM festival drops & basslines",
-                vibe="edm",
-                target_bpm=130.0,
-                target_energy=0.90,
-                time_slot=slot,
-            ),
-            StarterPlaylist(
-                id="late_night_deep_house",
-                title="Pop & Late Night Flow",
-                subtitle="Smooth 120 BPM grooves & chart favorites",
-                vibe="pop",
-                target_bpm=120.0,
-                target_energy=0.72,
-                time_slot=slot,
-            ),
-            StarterPlaylist(
-                id="spatial_chill",
-                title="Spatial Chill & Lo-Fi",
-                subtitle="Warm wide-stage atmospheric textures",
-                vibe="chill",
-                target_bpm=92.0,
-                target_energy=0.38,
-                time_slot=slot,
-            ),
+        linked_names = [
+            str(d.get("name"))
+            for d in (tel.get("devices") or [])
+            if d.get("enabled")
         ]
+        tel_meta = {
+            "skew_ms": round(float(tel.get("skew_ms", 0.0)), 2),
+            "dsp_latency_ms": round(float(tel.get("dsp_latency_ms", 0.0)), 2),
+            "xrun_count": int(tel.get("xrun_count", 0)),
+            "linked_devices": linked_names,
+        }
 
-    def get_profile(self) -> SubZeroTasteProfile:
-        with self._lock:
-            return self._cached_profile
+        saved_item: SubZeroIdeaItem | None = None
+        if resolved_cat in ("idea", "latency"):
+            item_id = f"fb-{uuid.uuid4().hex[:8]}"
+            issue_url = (
+                self._try_gh_issue_create(resolved_cat, text, tel_meta)
+                if sync_to_github
+                else None
+            ) or self._build_github_issue_url(resolved_cat, text, tel_meta)
 
-    def record_signal(self, req: SubZeroSignalRequest) -> SubZeroTasteProfile:
-        weight = 0
-        if req.event in ("like", "replay") or (req.event == "complete" and req.listen_ratio >= 0.80):
-            weight = 3
-        elif req.event == "skip" and req.listen_sec < 25.0:
-            weight = -3
-        elif 0.40 <= req.listen_ratio < 0.80:
-            weight = 1
-        elif req.event == "complete":
-            weight = 2
+            saved_item = SubZeroIdeaItem(
+                id=item_id,
+                timestamp=now_iso,
+                category=resolved_cat,  # type: ignore[arg-type]
+                text=text,
+                skew_ms=tel_meta["skew_ms"],
+                dsp_latency_ms=tel_meta["dsp_latency_ms"],
+                xrun_count=tel_meta["xrun_count"],
+                linked_devices=linked_names,
+                github_issue_url=issue_url,
+            )
+            with self._lock, self._connect() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO feedback_entries
+                    (id, timestamp, category, text, skew_ms, dsp_latency_ms, xrun_count, linked_devices, github_issue_url)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        saved_item.id,
+                        saved_item.timestamp,
+                        saved_item.category,
+                        saved_item.text,
+                        saved_item.skew_ms,
+                        saved_item.dsp_latency_ms,
+                        saved_item.xrun_count,
+                        json.dumps(saved_item.linked_devices),
+                        saved_item.github_issue_url,
+                    ),
+                )
+                conn.commit()
+            self._sync_json_export()
 
-        genre = (req.genre or "electronic").strip().lower()
-        artist = (req.artist or "").strip()
-        bpm_bucket = int(round(req.bpm / 8.0) * 8)
+        reply_text = self._compose_reply(text, resolved_cat, tel, saved_item)
+        user_msg = SubZeroChatMessage(
+            id=f"msg-{uuid.uuid4().hex[:8]}",
+            role="user",
+            category=resolved_cat,  # type: ignore[arg-type]
+            content=text,
+            timestamp=now_iso,
+            saved_log_id=saved_item.id if saved_item else None,
+        )
+        bot_msg = SubZeroChatMessage(
+            id=f"msg-{uuid.uuid4().hex[:8]}",
+            role="assistant",
+            category=resolved_cat,  # type: ignore[arg-type]
+            content=reply_text,
+            timestamp=self._now_iso(),
+            saved_log_id=saved_item.id if saved_item else None,
+        )
 
         with self._lock, self._connect() as conn:
-            row = conn.execute("SELECT * FROM taste_profile WHERE id = 1").fetchone()
-            pref_bpm = float(row["preferred_bpm"]) if row else 122.0
-            pref_energy = float(row["preferred_energy"]) if row else 0.68
-            g_weights: dict[str, float] = json.loads(row["genre_weights"] or "{}") if row else {}
-            a_weights: dict[str, float] = json.loads(row["artist_weights"] or "{}") if row else {}
-            total = int(row["total_signals"]) if row else 0
-
-            if weight > 0:
-                alpha = 0.25 if weight >= 3 else 0.12
-                if req.bpm > 50:
-                    pref_bpm = (1.0 - alpha) * pref_bpm + alpha * float(req.bpm)
-                pref_energy = (1.0 - alpha) * pref_energy + alpha * float(req.energy)
-                g_weights[genre] = round(max(-10.0, g_weights.get(genre, 0.0) + weight), 2)
-                if artist:
-                    a_weights[artist] = round(max(-10.0, a_weights.get(artist, 0.0) + weight), 2)
-                self._suppressed_genres.discard(genre)
-            elif weight < 0:
-                g_weights[genre] = round(max(-10.0, g_weights.get(genre, 0.0) + weight), 2)
-                if artist:
-                    a_weights[artist] = round(max(-10.0, a_weights.get(artist, 0.0) + weight), 2)
-                if genre:
-                    self._suppressed_genres.add(genre)
-                if bpm_bucket > 0:
-                    self._suppressed_bpm_buckets.add(bpm_bucket)
-                if req.title:
-                    self._suppressed_titles.add(req.title.strip().lower())
-
-            conn.execute(
-                "UPDATE taste_profile SET preferred_bpm=?, preferred_energy=?, genre_weights=?, artist_weights=?, total_signals=? WHERE id=1",
-                (pref_bpm, pref_energy, json.dumps(g_weights), json.dumps(a_weights), total + 1),
-            )
-            conn.execute(
-                "INSERT INTO taste_events (ts, title, artist, genre, bpm, energy, weight) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (time.time(), req.title, artist, genre, req.bpm, req.energy, weight),
-            )
+            for m in (user_msg, bot_msg):
+                conn.execute(
+                    "INSERT INTO chat_messages (id, role, category, content, timestamp, saved_log_id) VALUES (?, ?, ?, ?, ?, ?)",
+                    (m.id, m.role, m.category, m.content, m.timestamp, m.saved_log_id),
+                )
             conn.commit()
-            self._reload_profile_cache(conn)
-            return self._cached_profile
 
-    def score_and_filter_candidates(
-        self,
-        candidates: list[dict[str, Any]],
-        seed_bpm: float | None = None,
-        seed_energy: float | None = None,
-        exclude_titles: set[str] | None = None,
-    ) -> list[dict[str, Any]]:
-        prof = self.get_profile()
-        target_bpm = seed_bpm or prof.preferred_bpm
-        target_energy = seed_energy if seed_energy is not None else prof.preferred_energy
-        excluded = {t.lower() for t in (exclude_titles or set())} | self._suppressed_titles
+        return {
+            "reply": bot_msg.model_dump(),
+            "saved_entry": saved_item.model_dump() if saved_item else None,
+            "messages": [m.model_dump() for m in self.get_messages()],
+            "ideas": [i.model_dump() for i in self.get_ideas()],
+        }
 
-        scored: list[tuple[float, dict[str, Any]]] = []
-        for cand in candidates:
-            title_low = str(cand.get("title") or "").strip().lower()
-            if not title_low or title_low in excluded:
-                continue
-            c_genre = str(cand.get("genre") or cand.get("vibe") or "").strip().lower()
-            c_bpm = float(cand.get("bpm") or target_bpm)
-            c_bpm_bucket = int(round(c_bpm / 8.0) * 8)
+    def get_messages(self, limit: int = 40) -> list[SubZeroChatMessage]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, role, category, content, timestamp, saved_log_id FROM "
+                "(SELECT rowid AS _rid, id, role, category, content, timestamp, saved_log_id FROM chat_messages ORDER BY rowid DESC LIMIT ?) "
+                "ORDER BY _rid ASC",
+                (limit,),
+            ).fetchall()
+            return [
+                SubZeroChatMessage(
+                    id=r["id"],
+                    role=r["role"],
+                    category=r["category"],
+                    content=r["content"],
+                    timestamp=r["timestamp"],
+                    saved_log_id=r["saved_log_id"],
+                )
+                for r in rows
+            ]
 
-            if c_genre and c_genre in self._suppressed_genres and c_bpm_bucket in self._suppressed_bpm_buckets:
-                continue
-
-            bpm_diff_pct = abs(c_bpm - target_bpm) / max(1.0, target_bpm)
-            bpm_score = 4.0 if bpm_diff_pct <= 0.06 else max(0.0, 2.0 - bpm_diff_pct * 5.0)
-            c_energy = float(cand.get("energy") or target_energy)
-            energy_score = 2.0 - abs(c_energy - target_energy) * 2.0
-            genre_score = prof.genre_weights.get(c_genre, 0.0) * 0.4
-            artist_score = prof.favorite_artists.get(str(cand.get("artist") or ""), 0.0) * 0.5
-            total = bpm_score + energy_score + genre_score + artist_score
-            scored.append((total, cand))
-
-        scored.sort(key=lambda pair: pair[0], reverse=True)
-        return [item for _, item in scored]
-
-    def pick_best_vibe_query(self) -> tuple[str, str]:
-        prof = self.get_profile()
-        best_vibe = "bollywood"
-        best_w = -999.0
-        for g in GENRE_CATALOG:
-            v = g["vibe"]
-            if v in self._suppressed_genres:
-                continue
-            w = prof.genre_weights.get(v, 0.0)
-            if w > best_w:
-                best_w = w
-                best_vibe = v
-
-        top_artist = ""
-        if prof.favorite_artists:
-            top_pair = max(prof.favorite_artists.items(), key=lambda kv: kv[1])
-            if top_pair[1] > 1.5:
-                top_artist = top_pair[0]
-        return best_vibe, top_artist
+    def get_ideas(self, limit: int = 30) -> list[SubZeroIdeaItem]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM feedback_entries ORDER BY timestamp DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            return [
+                SubZeroIdeaItem(
+                    id=r["id"],
+                    timestamp=r["timestamp"],
+                    category=r["category"],
+                    text=r["text"],
+                    skew_ms=float(r["skew_ms"]),
+                    dsp_latency_ms=float(r["dsp_latency_ms"]),
+                    xrun_count=int(r["xrun_count"]),
+                    linked_devices=json.loads(r["linked_devices"] or "[]"),
+                    github_issue_url=r["github_issue_url"],
+                )
+                for r in rows
+            ]

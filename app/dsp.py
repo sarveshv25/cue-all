@@ -2,13 +2,11 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from fractions import Fraction
 import numpy as np
 from scipy import signal
 
 from .models import (
     ChannelOutputMode,
-    DJTransitionMode,
     EQ_BAND_FREQUENCIES,
     SpeakerPosition,
     SpeakerRole,
@@ -34,6 +32,8 @@ ROLE_CANONICAL_POSITIONS: dict[SpeakerRole, tuple[float, float]] = {
     SpeakerRole.SURROUND_RIGHT: (0.82, -0.42),
     SpeakerRole.SUBWOOFER: (0.0, 0.55),
 }
+
+BRICKWALL_CEILING_LINEAR = float(10.0 ** (-0.3 / 20.0))  # -0.3 dBFS ≈ 0.96605
 
 
 def _design_peaking_biquad(freq: float, gain_db: float, sample_rate: int, q: float = 1.414) -> np.ndarray:
@@ -150,31 +150,13 @@ class BiquadEQProcessor:
 
 
 class LowPassFilter:
-    """Stateful 4th-order Butterworth low-pass filter."""
-
-    def __init__(self, cutoff_hz: float, sample_rate: int = 48000) -> None:
-        self.cutoff_hz = cutoff_hz
-        self.sample_rate = sample_rate
-        self._sos = signal.butter(4, cutoff_hz, btype="low", fs=sample_rate, output="sos")
-        base_zi = signal.sosfilt_zi(self._sos)
-        self._zi = np.repeat(base_zi[:, :, np.newaxis], 2, axis=2) * 0.0
-
-    def process(self, block: np.ndarray) -> np.ndarray:
-        if block.size == 0:
-            return block
-        out, self._zi = signal.sosfilt(self._sos, block, axis=0, zi=self._zi)
-        return out.astype(np.float32, copy=False)
-
-
-class HighPassFilter:
-    """Stateful 4th-order Butterworth high-pass filter."""
+    """Single clean Butterworth LPF used strictly for rear spatial warmth & LFE subwoofer role."""
 
     def __init__(self, cutoff_hz: float = 220.0, sample_rate: int = 48000) -> None:
-        self.cutoff_hz = cutoff_hz
-        self.sample_rate = sample_rate
-        self._sos = signal.butter(4, cutoff_hz, btype="high", fs=sample_rate, output="sos")
-        base_zi = signal.sosfilt_zi(self._sos)
-        self._zi = np.repeat(base_zi[:, :, np.newaxis], 2, axis=2) * 0.0
+        nyq = 0.5 * sample_rate
+        norm = min(0.95, max(0.01, cutoff_hz / nyq))
+        self._sos = signal.butter(4, norm, btype="lowpass", output="sos")
+        self._zi = np.zeros((self._sos.shape[0], 2, 2), dtype=np.float64)
 
     def process(self, block: np.ndarray) -> np.ndarray:
         if block.size == 0:
@@ -248,91 +230,11 @@ class SpeakerDSPState:
         )
 
 
-class WindowedSincASRC:
-    """8-tap Blackman-windowed Sinc Asynchronous Sample Rate Converter (ASRC) for stereo Float32 streams.
-
-    Handles both fixed rate mismatches (e.g. 48.0 kHz -> 44.1 kHz earbuds) and continuous closed-loop
-    micro-pitch/clock locking (±0.05%) with continuous inter-block history so boundaries never click.
-    """
-
-    _TAPS = 8
-    _HALF = 3  # kernel offsets -3..+4
-    _OFFSETS = np.arange(-3, 5, dtype=np.float64)
-
-    def __init__(self) -> None:
-        self._hist = np.zeros((7, 2), dtype=np.float32)
-        self._phase = 3.0
-        self._smooth_step: float | None = None
-
-    def process(self, block: np.ndarray, src_rate: float, dst_rate: float) -> np.ndarray:
-        n = int(block.shape[0])
-        if n == 0:
-            return block
-
-        target_step = float(src_rate) / max(1.0, float(dst_rate))
-        if self._smooth_step is None:
-            self._smooth_step = target_step
-        else:
-            # Slew limit step transitions smoothly (~15ms time constant) so clock corrections never wobble
-            self._smooth_step = 0.85 * self._smooth_step + 0.15 * target_step
-        step = self._smooth_step
-
-        if abs(step - 1.0) < 1e-7 and abs(self._phase - 3.0) < 1e-6:
-            if n >= 7:
-                self._hist[:] = block[-7:]
-            else:
-                self._hist[:] = np.vstack([self._hist, block])[-7:]
-            self._phase = 3.0
-            return block
-
-        buf = np.vstack([self._hist, block])
-        total_len = int(buf.shape[0])
-        # Keep 4 samples lookahead headroom so every output frame has full [-3..+4] symmetric support
-        max_pos = float(total_len - 4) - 1e-6
-        if self._phase > max_pos:
-            self._hist[:] = buf[-7:]
-            self._phase -= float(n)
-            return np.zeros((0, 2), dtype=np.float32)
-
-        out_count = int(math.floor((max_pos - self._phase) / step)) + 1
-        positions = self._phase + np.arange(out_count, dtype=np.float64) * step
-        idx = np.floor(positions).astype(np.int64)
-        frac = positions - idx
-
-        # Distances from each tap [-3..+4] to fractional position; vectorized Blackman-windowed sinc
-        dist = frac[:, np.newaxis] - self._OFFSETS[np.newaxis, :]
-        # Normalized sinc: sin(pi * x) / (pi * x), handling x == 0 cleanly via np.sinc
-        sinc_vals = np.sinc(dist)
-        win_arg = (dist + 4.0) / 8.0
-        blackman = np.where(
-            (win_arg >= 0.0) & (win_arg <= 1.0),
-            0.42 - 0.5 * np.cos(2.0 * math.pi * win_arg) + 0.08 * np.cos(4.0 * math.pi * win_arg),
-            0.0,
-        )
-        weights = sinc_vals * blackman
-        weight_sum = np.sum(weights, axis=1, keepdims=True)
-        weights = np.divide(weights, np.maximum(weight_sum, 1e-9)).astype(np.float32)
-
-        tap_indices = np.clip(idx[:, np.newaxis] + self._OFFSETS[np.newaxis, :].astype(np.int64), 0, total_len - 1)
-        samples = buf[tap_indices]  # shape: (out_count, 8, 2)
-        out = np.einsum("tkc,tk->tc", samples, weights).astype(np.float32, copy=False)
-
-        next_pos = self._phase + out_count * step
-        self._phase = next_pos - float(n)
-        self._hist[:] = buf[-7:]
-        return out
-
-    def reset(self) -> None:
-        self._hist.fill(0.0)
-        self._phase = 3.0
-        self._smooth_step = None
-
-
 class CubicASRC:
-    """Real-time 4-point Catmull-Rom Cubic Asynchronous Sample Rate Converter (48.0 kHz Float32).
+    """Real-time 4-point Catmull-Rom Cubic Asynchronous Sample Rate Converter (48.0 kHz / Float32).
 
-    Locks 44.1 kHz / mismatched Bluetooth earbuds onto the unified 48.0 kHz Float32 clock
-    with continuous inter-block history and micro-pitch phase tracking (±0.05%).
+    Locks 44.1 kHz / 48.0 kHz Bluetooth headsets onto the unified 48.0 kHz clock with
+    continuous inter-block history and smooth ±0.05% micro-pitch phase tracking.
     """
 
     def __init__(self) -> None:
@@ -392,11 +294,8 @@ class CubicASRC:
         self._smooth_step = None
 
 
-BRICKWALL_CEILING_LINEAR = float(10.0 ** (-0.3 / 20.0))  # -0.3 dBFS ≈ 0.96605
-
-
 def brickwall_limit(block: np.ndarray, ceiling_db: float = -0.3) -> np.ndarray:
-    """Zero-latency tanh soft-clipper & brickwall peak limiter capped at ceiling_db (-0.3 dBFS)."""
+    """Zero-latency tanh soft-clipper & brickwall peak limiter capped strictly at -0.3 dBFS."""
     if block.size == 0:
         return block
     ceiling = float(10.0 ** (ceiling_db / 20.0))
@@ -414,25 +313,6 @@ def brickwall_limit(block: np.ndarray, ceiling_db: float = -0.3) -> np.ndarray:
     out[above] = np.sign(out[above]) * (threshold + headroom * np.tanh(excess / headroom))
     np.clip(out, -ceiling, ceiling, out=out)
     return out.astype(np.float32, copy=False)
-
-
-def soft_limit(block: np.ndarray, threshold: float = 0.88) -> np.ndarray:
-    if block.size == 0:
-        return block
-    ceiling = BRICKWALL_CEILING_LINEAR
-    if not np.isfinite(block).all():
-        block = np.nan_to_num(block, nan=0.0, posinf=ceiling, neginf=-ceiling)
-    peak = float(np.max(np.abs(block)))
-    if peak <= threshold:
-        return block
-    above = np.abs(block) > threshold
-    out = block.copy()
-    sign = np.sign(out[above])
-    excess = np.abs(out[above]) - threshold
-    headroom = max(1e-4, ceiling - threshold)
-    out[above] = sign * (threshold + headroom * np.tanh(excess / headroom))
-    np.clip(out, -ceiling, ceiling, out=out)
-    return out
 
 
 def spatialize_for_speaker(
@@ -512,167 +392,3 @@ def spatialize_for_speaker(
         return np.stack([mono, mono], axis=1).astype(np.float32, copy=False)
 
     return out.astype(np.float32, copy=False)
-
-
-def compute_spectrum_bands(block: np.ndarray, sample_rate: int = 48000, num_bands: int = 32) -> list[float]:
-    if block.size == 0:
-        return [0.0] * num_bands
-    mono = np.mean(block, axis=1)
-    n = len(mono)
-    if n < 64:
-        return [0.0] * num_bands
-    windowed = mono * np.hanning(n)
-    fft_mag = np.abs(np.fft.rfft(windowed)) / (n * 0.5)
-    freqs = np.fft.rfftfreq(n, d=1.0 / sample_rate)
-    edges = np.geomspace(30.0, min(18000.0, sample_rate * 0.48), num_bands + 1)
-    bands: list[float] = []
-    for i in range(num_bands):
-        mask = (freqs >= edges[i]) & (freqs < edges[i + 1])
-        val = float(np.mean(fft_mag[mask])) if np.any(mask) else float(fft_mag[int(np.argmin(np.abs(freqs - edges[i])))])
-        db = 20.0 * math.log10(max(val, 1e-6))
-        bands.append(round(max(0.0, min(1.0, (db + 64.0) / 60.0)), 3))
-    return bands
-
-
-def analyze_bpm(pcm: np.ndarray, sample_rate: int = 48000) -> float:
-    if pcm.size == 0 or pcm.shape[0] < sample_rate // 2:
-        return 120.0
-    max_samples = min(pcm.shape[0], sample_rate * 60)
-    mono = np.mean(pcm[:max_samples], axis=1).astype(np.float32, copy=False)
-    hop = max(1, sample_rate // 100)
-    num_frames = len(mono) // hop
-    if num_frames < 40:
-        return 120.0
-    trimmed = mono[: num_frames * hop].reshape(num_frames, hop)
-    energy = np.sqrt(np.mean(trimmed * trimmed, axis=1) + 1e-9)
-    onset = np.maximum(0.0, np.diff(energy, prepend=energy[0]))
-    onset_mean = float(np.mean(onset))
-    if onset_mean < 1e-6:
-        return 120.0
-    onset = onset - onset_mean
-    env_rate = float(sample_rate) / float(hop)
-    min_lag = max(1, int(round(env_rate * 60.0 / 200.0)))
-    max_lag = min(num_frames // 2, int(round(env_rate * 60.0 / 60.0)))
-    if max_lag <= min_lag:
-        return 120.0
-    best_lag = min_lag
-    best_corr = -1e18
-    for lag in range(min_lag, max_lag + 1):
-        c = float(np.dot(onset[:-lag], onset[lag:]))
-        if c > best_corr:
-            best_corr = c
-            best_lag = lag
-    bpm = 60.0 * env_rate / float(best_lag)
-    while bpm < 70.0:
-        bpm *= 2.0
-    while bpm > 180.0:
-        bpm *= 0.5
-    return round(max(60.0, min(200.0, bpm)), 1)
-
-
-def compute_track_energy(pcm: np.ndarray, sample_rate: int = 48000) -> float:
-    if pcm.size == 0:
-        return 0.0
-    tail_samples = min(pcm.shape[0], sample_rate * 30)
-    tail = pcm[-tail_samples:]
-    rms = float(np.sqrt(np.mean(tail * tail) + 1e-12))
-    return round(max(0.0, min(1.0, (rms - 0.01) / 0.35)), 3)
-
-
-def analyze_hot_patches(pcm: np.ndarray, sample_rate: int = 48000) -> dict[str, float]:
-    """Identify optimal DJ drop-in and hot-outro cue timestamps on a background thread.
-
-    - drop_in_sec: First strong transient/drop energy rise in the first 35% of track.
-    - hot_outro_sec: Optimal outgoing crossfade start inside last 25% where energy eases cleanly.
-    """
-    duration = float(pcm.shape[0]) / float(max(1, sample_rate))
-    if pcm.size == 0 or duration < 6.0:
-        return {"drop_in_sec": 0.0, "hot_outro_sec": max(0.0, duration - 4.0)}
-
-    mono = np.mean(pcm, axis=1).astype(np.float32, copy=False)
-    win = max(1, sample_rate // 10)  # 100ms resolution
-    num_bins = len(mono) // win
-    if num_bins < 20:
-        return {"drop_in_sec": 0.0, "hot_outro_sec": max(0.0, duration - 6.0)}
-
-    rms = np.sqrt(np.mean(mono[: num_bins * win].reshape(num_bins, win) ** 2, axis=1) + 1e-9)
-
-    # Scan first 35% (capped at 28s) for clean active beat entry
-    intro_limit = min(int(num_bins * 0.35), 280)
-    threshold = float(np.median(rms)) * 0.65
-    active_bins = np.where(rms[:intro_limit] >= threshold)[0]
-    drop_in_bin = int(active_bins[0]) if len(active_bins) else 0
-    # Skip overly early sub-0.2s noise if main beat enters cleanly within 12s
-    flux = np.diff(rms[:intro_limit], prepend=rms[0])
-    if len(flux) > 10:
-        strongest_drop = int(np.argmax(flux))
-        if 5 <= strongest_drop <= 150 and rms[strongest_drop] > threshold:
-            drop_in_bin = strongest_drop
-    drop_in_sec = round(max(0.0, min(duration * 0.3, drop_in_bin * 0.1)), 2)
-
-    # Scan last 25% (minimum 6s before end) for smooth energy dip / outro phrase
-    outro_start = max(int(num_bins * 0.72), num_bins - 320)
-    outro_end = max(outro_start + 1, num_bins - 60)
-    if outro_end > outro_start:
-        # Smooth energy dip where track releases tension
-        local_min_rel = int(np.argmin(rms[outro_start:outro_end]))
-        hot_outro_bin = outro_start + local_min_rel
-    else:
-        hot_outro_bin = max(0, num_bins - 80)
-
-    hot_outro_sec = round(max(drop_in_sec + 4.0, min(duration - 4.0, hot_outro_bin * 0.1)), 2)
-    return {"drop_in_sec": drop_in_sec, "hot_outro_sec": hot_outro_sec}
-
-
-def tempo_stretch_block(block: np.ndarray, rate_factor: float) -> np.ndarray:
-    if block.size == 0 or abs(rate_factor - 1.0) < 1e-4:
-        return block
-    clamped = max(0.94, min(1.06, float(rate_factor)))
-    inv_ratio = 1.0 / clamped
-    frac = Fraction(inv_ratio).limit_denominator(256)
-    resampled = signal.resample_poly(block, frac.numerator, frac.denominator, axis=0)
-    return resampled.astype(np.float32, copy=False)
-
-
-def dj_crossfade_gains(progress: float, mode: DJTransitionMode) -> tuple[float, float, dict[str, float]]:
-    """Pro-DJ S-curve & bass-swap EQ gains for seamless live-DJ phrasing."""
-    p = max(0.0, min(1.0, float(progress)))
-    # Smoothraised-cosine S-curve eases entry & exit cleanly
-    s = 0.5 - 0.5 * math.cos(math.pi * p)
-
-    if mode == DJTransitionMode.SMOOTH_BLEND:
-        out_gain = math.cos(s * math.pi * 0.5)
-        in_gain = math.sin(s * math.pi * 0.5)
-        return out_gain, in_gain, {"out_bass": out_gain, "in_bass": in_gain, "out_hpf_mix": 0.0}
-
-    if mode == DJTransitionMode.BASS_SWAP:
-        # Crisp live-DJ 2-phase phrase:
-        # 0.0..0.45: blend incoming highs slightly, tight bass swap centered around drop point 0.45
-        # 0.45..1.0: swap low-end cleanly onto incoming beat and fade outgoing mids/highs
-        if p < 0.45:
-            t = p / 0.45
-            out_bass = 1.0 - 0.85 * (0.5 - 0.5 * math.cos(math.pi * t))
-            in_bass = 0.85 * (0.5 - 0.5 * math.cos(math.pi * t))
-            out_gain = 1.0 - 0.10 * t
-            in_gain = 0.45 + 0.35 * t
-        else:
-            t = (p - 0.45) / 0.55
-            ease = 0.5 - 0.5 * math.cos(math.pi * t)
-            out_bass = 0.15 * (1.0 - ease)
-            in_bass = 0.85 + 0.15 * ease
-            out_gain = 0.90 * (1.0 - ease)
-            in_gain = 0.80 + 0.20 * ease
-        return out_gain, in_gain, {
-            "out_bass": out_bass,
-            "in_bass": in_bass,
-            "out_hpf_mix": 1.0 - out_bass,
-        }
-
-    # ECHO_OUT: progressive HPF sweep + exponential trail out while drop enters
-    out_gain = (1.0 - s) ** 1.5
-    in_gain = min(1.0, math.sin(s * math.pi * 0.5) * 1.08)
-    return out_gain, in_gain, {
-        "out_bass": max(0.0, 1.0 - p * 1.6),
-        "in_bass": in_gain,
-        "out_hpf_mix": min(1.0, p * 1.35),
-    }

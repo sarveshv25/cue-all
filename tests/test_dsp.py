@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import math
 from pathlib import Path
 import numpy as np
@@ -7,22 +8,14 @@ import numpy as np
 from app.audio_engine import MAX_RING_FRAMES_8MS, SPSCRingBuffer, SyncMonitorEngine
 from app.dsp import (
     BRICKWALL_CEILING_LINEAR,
-    BiquadEQProcessor,
     CubicASRC,
     DelayLine,
     SpeakerDSPState,
-    WindowedSincASRC,
-    analyze_bpm,
-    analyze_hot_patches,
     brickwall_limit,
-    compute_spectrum_bands,
-    compute_track_energy,
-    dj_crossfade_gains,
-    soft_limit,
     spatialize_for_speaker,
 )
-from app.models import ChannelOutputMode, DJTransitionMode, SpeakerPosition, SpeakerRole, SubZeroSignalRequest
-from app.subzero import SubZeroEngine
+from app.models import ChannelOutputMode, SpeakerPosition, SpeakerRole
+from app.subzero import SubZeroChatbot
 
 
 def _sine_stereo(freq_l: float, freq_r: float, frames: int = 8192, sr: int = 48000) -> np.ndarray:
@@ -32,43 +25,10 @@ def _sine_stereo(freq_l: float, freq_r: float, frames: int = 8192, sr: int = 480
     return np.stack([left, right], axis=1).astype(np.float32)
 
 
-def test_biquad_eq_flat_bypass_and_boost_cut():
-    sr = 48000
-    eq = BiquadEQProcessor(sr)
-    sig = _sine_stereo(62.0, 8000.0, frames=16384, sr=sr)
-
-    flat_out = eq.process(sig)
-    assert np.allclose(flat_out, sig)
-
-    bands = [0.0] * 10
-    bands[1] = 10.0
-    bands[8] = -10.0
-    eq.update(bands, enabled=True)
-
-    out = eq.process(sig)
-    steady = out[8192:]
-    orig = sig[8192:]
-
-    rms_low_in = float(np.sqrt(np.mean(orig[:, 0] ** 2)))
-    rms_low_out = float(np.sqrt(np.mean(steady[:, 0] ** 2)))
-    rms_hi_in = float(np.sqrt(np.mean(orig[:, 1] ** 2)))
-    rms_hi_out = float(np.sqrt(np.mean(steady[:, 1] ** 2)))
-
-    assert rms_low_out > rms_low_in * 2.0
-    assert rms_hi_out < rms_hi_in * 0.5
-
-    eq.update(bands, enabled=False)
-    bypassed = eq.process(sig)
-    assert np.allclose(bypassed, sig)
-
-
 def test_spatial_panning_left_right_and_subwoofer():
     sr = 48000
     t = np.arange(4096, dtype=np.float32) / float(sr)
     left_only = np.stack([0.6 * np.sin(2 * math.pi * 440 * t), np.zeros_like(t)], axis=1)
-
-    dsp_left = SpeakerDSPState.create(sr)
-    dsp_right = SpeakerDSPState.create(sr)
 
     out_left_spk = spatialize_for_speaker(
         left_only,
@@ -76,7 +36,7 @@ def test_spatial_panning_left_right_and_subwoofer():
         role=SpeakerRole.SPATIAL,
         surround_width=1.0,
         distance_attenuation=False,
-        dsp_state=dsp_left,
+        dsp_state=SpeakerDSPState.create(sr),
     )
     out_right_spk = spatialize_for_speaker(
         left_only,
@@ -84,12 +44,10 @@ def test_spatial_panning_left_right_and_subwoofer():
         role=SpeakerRole.SPATIAL,
         surround_width=1.0,
         distance_attenuation=False,
-        dsp_state=dsp_right,
+        dsp_state=SpeakerDSPState.create(sr),
     )
 
-    rms_left_spk = float(np.sqrt(np.mean(out_left_spk ** 2)))
-    rms_right_spk = float(np.sqrt(np.mean(out_right_spk ** 2)))
-    assert rms_left_spk > rms_right_spk * 2.0
+    assert float(np.sqrt(np.mean(out_left_spk ** 2))) > float(np.sqrt(np.mean(out_right_spk ** 2))) * 2.0
 
     dsp_sub = SpeakerDSPState.create(sr)
     low_sig = _sine_stereo(60.0, 60.0, frames=8192, sr=sr)
@@ -123,18 +81,6 @@ def test_delay_line_impulse():
     out = delay.process(block, delay_ms=10.0)
     peak_idx = int(np.argmax(out[:, 0]))
     assert peak_idx == 480
-
-
-def test_soft_limit_and_spectrum():
-    hot = np.full((512, 2), 2.5, dtype=np.float32)
-    limited = soft_limit(hot)
-    assert float(np.max(np.abs(limited))) <= 1.0
-
-    tone = _sine_stereo(1000.0, 1000.0, frames=1024, sr=48000)
-    bands = compute_spectrum_bands(tone, sample_rate=48000, num_bands=32)
-    assert len(bands) == 32
-    assert all(0.0 <= b <= 1.0 for b in bands)
-    assert max(bands) > 0.5
 
 
 def test_mono_and_smart_auto_channel_modes():
@@ -178,7 +124,29 @@ def test_mono_and_smart_auto_channel_modes():
     assert np.allclose(speaker_out[:, 0], speaker_out[:, 1])
 
 
-def test_spsc_lockfree_ring_buffer():
+def test_cubic_asrc_and_brickwall_limiter():
+    cubic = CubicASRC()
+    sig = _sine_stereo(1000.0, 1000.0, frames=512, sr=48000)
+    c1 = cubic.process(sig[:256], 48000.0, 44100.0)
+    c2 = cubic.process(sig[256:], 48000.0, 44100.0)
+    joined = np.vstack([c1, c2])
+    assert joined.shape[0] > 420
+    assert np.isfinite(joined).all()
+
+    cubic.reset()
+    micro = cubic.process(sig, 48000.0 * 1.0005, 48000.0)
+    assert micro.shape[0] > 500
+    assert np.isfinite(micro).all()
+
+    hot = np.full((256, 2), 3.2, dtype=np.float32)
+    limited = brickwall_limit(hot, ceiling_db=-0.3)
+    assert float(np.max(np.abs(limited))) <= BRICKWALL_CEILING_LINEAR + 1e-6
+
+
+def test_spsc_lockfree_ring_buffer_and_8ms_cap():
+    assert MAX_RING_FRAMES_8MS == 384
+    assert SyncMonitorEngine.POLL_INTERVAL_SEC == 0.025
+
     ring = SPSCRingBuffer(capacity=1024)
     in_data = np.ones((256, 2), dtype=np.float32) * 0.5
     ring.write(in_data)
@@ -191,99 +159,60 @@ def test_spsc_lockfree_ring_buffer():
     assert np.allclose(out, 0.5)
     assert ring.buffered_frames() == 128
 
+    # Raw read preserves exact remaining sample count before underrun tail
     out2 = np.zeros((256, 2), dtype=np.float32)
-    read_n2, underrun2 = ring.read_into(out2, 256)
+    read_n2, underrun2 = ring.read_into(out2, 256, smooth_underrun=False)
     assert read_n2 == 128
     assert underrun2 is True
     assert np.allclose(out2[:128], 0.5)
     assert np.allclose(out2[128:], 0.0)
 
+    # Jitter-spike underrun interpolation produces smooth non-step decay
+    ring.write(np.ones((64, 2), dtype=np.float32) * 0.4)
+    out_smooth = ring.read(128, smooth_underrun=True)
+    assert float(out_smooth[64, 0]) > 0.2
+    assert abs(float(out_smooth[-1, 0])) < 0.02
 
-def test_bpm_energy_and_hot_patches():
-    sr = 48000
-    dur = 12.0
-    t = np.arange(int(sr * dur), dtype=np.float32) / float(sr)
-    # Soft intro 0..2s, big drop at 2.0s, outro taper at 10s..12s
-    env = np.where(t < 2.0, 0.08, np.where(t > 10.0, 0.15, 0.85))
-    pulse = env * np.exp(-np.mod(t, 0.5) * 18.0) * np.sin(2.0 * math.pi * 100.0 * t)
-    stereo = np.stack([pulse, pulse], axis=1).astype(np.float32)
-
-    bpm = analyze_bpm(stereo, sr)
-    assert 115.0 <= bpm <= 125.0
-
-    energy = compute_track_energy(stereo, sr)
-    assert 0.0 < energy <= 1.0
-
-    patches = analyze_hot_patches(stereo, sr)
-    assert 0.0 <= patches["drop_in_sec"] <= 4.0
-    assert patches["hot_outro_sec"] > patches["drop_in_sec"]
-
-
-def test_dj_crossfade_gains():
-    out_g, in_g, eq_d = dj_crossfade_gains(0.25, DJTransitionMode.BASS_SWAP)
-    assert eq_d["in_bass"] > 0.2
-    assert eq_d["out_bass"] < 0.8
-    assert out_g > 0.7
-
-    out_g2, in_g2, _ = dj_crossfade_gains(0.5, DJTransitionMode.SMOOTH_BLEND)
-    assert abs(out_g2 ** 2 + in_g2 ** 2 - 1.0) < 1e-5
-
-    out_g3, in_g3, eq_d3 = dj_crossfade_gains(0.9, DJTransitionMode.ECHO_OUT)
-    assert out_g3 < 0.1
-    assert in_g3 > 0.9
-    assert eq_d3["out_hpf_mix"] == 1.0
-
-
-def test_subzero_taste_learning_and_scoring(tmp_path: Path):
-    sz = SubZeroEngine(db_path=tmp_path / "taste.db")
-    sz.record_signal(SubZeroSignalRequest(title="Banger", genre="edm", bpm=128.0, energy=0.88, event="like"))
-    sz.record_signal(SubZeroSignalRequest(title="Boring", genre="chill", bpm=90.0, listen_sec=6.0, event="skip"))
-
-    cands = [
-        {"title": "Suppressed Chill", "genre": "chill", "bpm": 90.0, "energy": 0.4},
-        {"title": "EDM Match", "genre": "edm", "bpm": 126.0, "energy": 0.85},
-        {"title": "Off Tempo Pop", "genre": "pop", "bpm": 100.0, "energy": 0.6},
-    ]
-    ranked = sz.score_and_filter_candidates(cands, seed_bpm=128.0, seed_energy=0.88)
-    assert all(c["title"] != "Suppressed Chill" for c in ranked)
-    assert ranked[0]["title"] == "EDM Match"
-
-
-def test_windowed_sinc_asrc_and_brickwall_limiter():
-    asrc = WindowedSincASRC()
-    sig = _sine_stereo(1000.0, 1000.0, frames=512, sr=48000)
-    out_44k = asrc.process(sig[:256], 48000.0, 44100.0)
-    out_44k_next = asrc.process(sig[256:], 48000.0, 44100.0)
-    joined = np.vstack([out_44k, out_44k_next])
-    assert joined.shape[0] > 400
-    assert np.isfinite(joined).all()
-
-    # Micro-pitch ratio lock (±0.05%) stays artifact-free
-    asrc.reset()
-    micro = asrc.process(sig, 48000.0 * 1.0005, 48000.0)
-    assert micro.shape[0] > 500
-    assert np.isfinite(micro).all()
-
-    hot = np.full((256, 2), 3.2, dtype=np.float32)
-    limited = brickwall_limit(hot, ceiling_db=-0.3)
-    assert float(np.max(np.abs(limited))) <= BRICKWALL_CEILING_LINEAR + 1e-6
-
-    # Real-time 4-point Catmull-Rom Cubic ASRC across 48.0 kHz <-> 44.1 kHz
-    cubic = CubicASRC()
-    c1 = cubic.process(sig[:256], 48000.0, 44100.0)
-    c2 = cubic.process(sig[256:], 48000.0, 44100.0)
-    assert np.vstack([c1, c2]).shape[0] > 420
-    assert np.isfinite(c1).all() and np.isfinite(c2).all()
-
-
-def test_tight_ring_buffer_crossfade_cap():
-    assert MAX_RING_FRAMES_8MS == 384
-    assert SyncMonitorEngine.POLL_INTERVAL_SEC == 0.025
-    ring = SPSCRingBuffer(capacity=1024)
-    # Simulate rapid burst traffic capped strictly at 8.0 ms (384 frames)
+    # 8ms (384 frames) tight cap under burst writes
+    ring.clear()
     chunk = _sine_stereo(440.0, 440.0, frames=192, sr=48000)
     for _ in range(25):
         ring.write_tight(chunk, target_frames=288, max_frames=384)
     assert ring.buffered_frames() <= 384
-    drained = ring.read(256)
-    assert np.isfinite(drained).all()
+
+
+def test_subzero_chatbot_qa_latency_and_idea_logging(tmp_path: Path):
+    db_file = tmp_path / "chat.db"
+    json_file = tmp_path / "feedback.json"
+    bot = SubZeroChatbot(db_path=db_file, json_log_path=json_file)
+
+    assert len(bot.get_messages()) == 1  # Initial welcome prompt
+
+    telemetry = {
+        "skew_ms": 0.0,
+        "dsp_latency_ms": 0.16,
+        "xrun_count": 0,
+        "hfp_protected": True,
+        "capture_active": True,
+        "devices": [
+            {"name": "JBL C105TWS", "enabled": True, "codec_label": "AAC", "native_sample_rate": 48000, "compensating_delay_ms": 0.0},
+            {"name": "Airdopes 441", "enabled": True, "codec_label": "AAC", "native_sample_rate": 44100, "compensating_delay_ms": 1.4},
+        ],
+    }
+
+    qa = bot.handle_chat("Where is the volume slider?", category="question", telemetry=telemetry)
+    assert "hardware-controlled" in qa["reply"]["content"].lower()
+    assert qa["saved_entry"] is None
+
+    lat = bot.handle_chat("Slight crackle on 44.1kHz earbuds", category="latency", telemetry=telemetry)
+    assert lat["saved_entry"] is not None
+    assert lat["saved_entry"]["category"] == "latency"
+    assert "384 frames" in lat["reply"]["content"]
+
+    idea = bot.handle_chat("Add per-room spatial profiles", category="idea", telemetry=telemetry)
+    assert idea["saved_entry"] is not None
+    assert idea["saved_entry"]["category"] == "idea"
+    assert "https://github.com/" in idea["saved_entry"]["github_issue_url"]
+
+    exported = json.loads(json_file.read_text(encoding="utf-8"))
+    assert len(exported["entries"]) == 2
