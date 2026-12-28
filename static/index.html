@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=14" />
+  <link rel="stylesheet" href="styles.css?v=15" />
 </head>
 <body>
   <div class="ambient-bg"></div>
@@ -105,7 +105,10 @@
             <div class="drawer-title">SubZero</div>
             <div class="subtext">Setup assistant, latency feedback &amp; <a href="https://github.com/sarveshv25/cue-all" target="_blank" rel="noopener noreferrer" class="github-inline-link">GitHub Repo</a></div>
           </div>
-          <button id="btn-subzero-close" class="btn-glass-sm">Close</button>
+          <div class="drawer-actions">
+            <button id="btn-subzero-clear" class="btn-glass-sm" title="Clear chat history">Clear</button>
+            <button id="btn-subzero-close" class="btn-glass-sm">Close</button>
+          </div>
         </div>
 
         <div id="cap-engine-config" class="cap-engine-row hidden">
@@ -128,6 +131,8 @@
           </div>
           <div id="subzero-ideas-list" class="ideas-list"></div>
         </div>
+
+        <div id="subzero-chips" class="chat-chips" aria-label="Quick prompts"></div>
 
         <form id="subzero-chat-form" class="chat-input-bar">
           <input

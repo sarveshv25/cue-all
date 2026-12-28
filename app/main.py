@@ -181,6 +181,15 @@ async def post_subzero_chat(req: SubZeroChatRequest) -> dict[str, Any]:
     )
 
 
+@app.delete("/api/subzero/chat")
+async def clear_subzero_chat() -> dict[str, Any]:
+    eng = get_engine()
+    return {
+        "messages": [m.model_dump() for m in eng.subzero.clear_messages()],
+        "ideas": [i.model_dump() for i in eng.subzero.get_ideas()],
+    }
+
+
 @app.get("/api/subzero/ideas")
 async def get_subzero_ideas() -> dict[str, Any]:
     return {"ideas": [i.model_dump() for i in get_engine().subzero.get_ideas()]}

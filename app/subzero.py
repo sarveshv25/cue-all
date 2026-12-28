@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import re
 import sqlite3
 import subprocess
 import threading
@@ -151,12 +152,90 @@ class SubZeroChatbot:
         self.json_log_path.parent.mkdir(parents=True, exist_ok=True)
         self.json_log_path.write_text(json.dumps({"entries": items}, indent=2), encoding="utf-8")
 
+    @staticmethod
+    def _detect_action(text: str) -> dict[str, Any] | None:
+        low = text.lower().strip()
+        if any(k in low for k in ("scan device", "refresh device", "find bluetooth", "find device")):
+            return {"type": "scan_devices"}
+
+        eq_map = {
+            "bass boost": "bass_boost",
+            "vocal clarity": "vocal_clarity",
+            "surround theater": "surround_theater",
+            "night mode": "night_mode",
+            "electronic": "electronic",
+            "acoustic": "acoustic",
+            "flat eq": "flat",
+            "reset eq": "flat",
+        }
+        for phrase, preset in eq_map.items():
+            if phrase in low:
+                return {"type": "set_eq_preset", "preset": preset}
+
+        room_map = {
+            "party circle": "party_circle",
+            "party mode": "party_circle",
+            "stereo pair": "stereo_pair",
+            "quad surround": "quad_surround",
+            "5.1": "5_1_theater",
+            "theater": "5_1_theater",
+        }
+        for phrase, preset in room_map.items():
+            if phrase in low:
+                return {"type": "set_room_preset", "preset": preset}
+
+        if any(k in low for k in ("switch to mono", "mono mode", "enable mono", "set mono")):
+            return {"type": "set_channel_mode", "mode": "mono"}
+        if any(k in low for k in ("switch to stereo", "stereo mode", "enable stereo", "set stereo")):
+            return {"type": "set_channel_mode", "mode": "stereo"}
+        if any(k in low for k in ("smart auto", "auto channel")):
+            return {"type": "set_channel_mode", "mode": "auto"}
+
+        if any(k in low for k in ("earphones only", "filter earphones", "show earphones")):
+            return {"type": "set_device_filter", "filter": "earphones"}
+        if any(k in low for k in ("speakers only", "filter speakers", "show speakers")):
+            return {"type": "set_device_filter", "filter": "speakers"}
+        if any(k in low for k in ("mixed devices", "all devices", "show mixed")):
+            return {"type": "set_device_filter", "filter": "both"}
+
+        if "unmute" in low and any(k in low for k in ("master", "audio", "sound", "volume")):
+            return {"type": "set_master_mute", "muted": False}
+        if "mute" in low and any(k in low for k in ("master", "audio", "sound", "volume")):
+            return {"type": "set_master_mute", "muted": True}
+
+        vol_match = re.search(r"(?:set\s+)?(?:master\s+)?vol(?:ume)?\s*(?:to\s*)?(\d{1,3})\s*%?", low)
+        if vol_match:
+            pct = max(0, min(150, int(vol_match.group(1))))
+            return {"type": "set_master_volume", "volume": round(pct / 100.0, 2), "pct": pct}
+        return None
+
+    @staticmethod
+    def _suggest_followups(resolved_cat: str, text: str, action: dict[str, Any] | None) -> list[str]:
+        if action:
+            atype = action.get("type")
+            if atype == "set_eq_preset":
+                return ["Check live sync", "Switch to Party Circle", "Reset EQ to Flat"]
+            if atype == "scan_devices":
+                return ["Check live sync", "Earphones only", "Apply Bass Boost"]
+            if atype == "set_room_preset":
+                return ["Apply Surround Theater", "Check live sync", "Set volume 85%"]
+            return ["Check live sync", "Apply Bass Boost", "Scan devices"]
+        if resolved_cat == "latency":
+            return ["Check live sync", "Scan devices", "Switch to Smart Auto"]
+        if resolved_cat == "idea":
+            return ["Check live sync", "What can you do?", "Apply Night Mode"]
+        low = text.lower()
+        if any(k in low for k in ("hi", "hello", "hey", "help", "what can you")):
+            return ["Check live sync", "Apply Bass Boost", "Scan devices"]
+        return ["Apply Bass Boost", "Switch to Party Circle", "Android OTA guide"]
+
     def _compose_reply(
         self,
         text: str,
         category: str,
         telemetry: dict[str, Any],
         saved_entry: SubZeroIdeaItem | None,
+        action: dict[str, Any] | None = None,
     ) -> str:
         low = text.lower()
         skew = float(telemetry.get("skew_ms", 0.0))
@@ -166,6 +245,25 @@ class SubZeroChatbot:
         devices = telemetry.get("devices") or []
         linked = [d for d in devices if d.get("enabled")]
         capture_active = bool(telemetry.get("capture_active", False))
+
+        if action:
+            atype = action["type"]
+            if atype == "scan_devices":
+                return f"Scanned Bluetooth & audio endpoints — {len(devices)} device(s) detected, {len(linked)} currently linked."
+            if atype == "set_eq_preset":
+                label = action["preset"].replace("_", " ").title()
+                return f"Applied Master EQ preset: {label}. You can fine-tune individual bands anytime in the EQ ▾ popover."
+            if atype == "set_room_preset":
+                label = action["preset"].replace("_", " ").title()
+                return f"Switched 2D Spatial Node Radar to {label} layout."
+            if atype == "set_channel_mode":
+                return f"Channel routing set to {action['mode'].title()} mode."
+            if atype == "set_device_filter":
+                return f"Device filter updated to {action['filter'].title()}."
+            if atype == "set_master_mute":
+                return "Master audio muted." if action["muted"] else "Master audio unmuted."
+            if atype == "set_master_volume":
+                return f"Master volume set to {action['pct']}% with smooth gain ramping."
 
         if category == "idea" and saved_entry:
             return (
@@ -186,11 +284,22 @@ class SubZeroChatbot:
             diag_parts.append("Per-device ring buffers remain clamped at 8.0 ms (384 frames) to prevent static buildup.")
             return " ".join(diag_parts)
 
-        # General setup / architecture Q&A grounded in live engine state
-        if any(k in low for k in ("volume", "loud", "quiet", "mute")):
+        if any(re.search(rf"\b{w}\b", low) for w in ("hi", "hello", "hey", "yo", "sup")) or any(k in low for k in ("who are you", "what can you", "help")):
             return (
-                "Volume is 100% hardware-controlled. Use the physical buttons on each connected Bluetooth speaker/earbud "
-                "or your OS system volume so the 48.0 kHz Float32 router keeps unity gain and headroom clean."
+                f"Hey! I'm SubZero — your live audio & sync assistant ({len(linked)} linked, {skew:.1f} ms skew). "
+                "Ask me about sync diagnostics, Android setup, or tell me to run actions like 'Apply Bass Boost', 'Switch to Party Circle', 'Scan devices', or 'Set volume 80%'."
+            )
+
+        # General setup / architecture Q&A grounded in live engine state
+        if any(k in low for k in ("volume", "loud", "quiet", "mute", "scroll")):
+            return (
+                "Scroll your mouse wheel over the Master or per-device sliders in the bottom bar for smooth gain-ramped volume control, "
+                "or use your hardware-controlled Bluetooth device buttons and OS system volume."
+            )
+        if any(k in low for k in ("eq", "equalizer", "bass", "treble", "vocal")):
+            return (
+                "Open EQ ▾ in the bottom-right corner for the 10-band (31 Hz–16 kHz) Master & per-device equalizer, "
+                "or tell me 'Apply Bass Boost', 'Vocal Clarity', 'Surround Theater', or 'Night Mode'."
             )
         if any(k in low for k in ("hfp", "hands", "call", "codec", "aac", "mic", "static", "crackle")):
             return (
@@ -199,10 +308,10 @@ class SubZeroChatbot:
             )
         if any(k in low for k in ("android", "phone", "apk", "ota", "mobile")):
             return (
-                "Android builds run through Capacitor + native CueAllAudio HFP shield & GitHub Pages Live OTA. "
-                "On Android 10+, use AudioPlaybackCapture for system audio routing or pair Dual-A2DP / LE Audio outputs."
+                "Android builds run through Capacitor + native Rust AAudio/cpal core & GitHub Pages Live OTA. "
+                "On Android 10+, accept MediaProjection for AudioPlaybackCapture, or enable LE Audio / Samsung Dual Audio."
             )
-        if any(k in low for k in ("status", "sync", "device", "bluetooth", "rate", "khz", "latency", "how")):
+        if any(k in low for k in ("status", "sync", "device", "bluetooth", "rate", "khz", "latency", "how", "check")):
             summary_devs = ", ".join(
                 f"{d.get('name')} ({d.get('codec_label', 'A2DP')} · {(d.get('native_sample_rate', 48000)/1000):.1f}→48k · +{d.get('compensating_delay_ms', 0):.0f}ms)"
                 for d in linked
@@ -215,7 +324,7 @@ class SubZeroChatbot:
 
         return (
             f"Ready ({len(linked)} linked · {skew:.1f} ms skew · 48.0 kHz). "
-            "Ask about hardware sync, sample-rate conversion, Android setup, or switch to Feature Idea / Latency Report to save structured logs."
+            "Try asking 'Check live sync', 'Apply Bass Boost', 'Scan devices', or switch to Latency / Idea mode to log feedback."
         )
 
     def handle_chat(
@@ -227,7 +336,8 @@ class SubZeroChatbot:
     ) -> dict[str, Any]:
         text = message.strip()
         tel = telemetry or {}
-        resolved_cat = self._classify_message(text, category)
+        action = self._detect_action(text) if category in ("auto", "question") else None
+        resolved_cat = "question" if action else self._classify_message(text, category)
         now_iso = self._now_iso()
 
         linked_names = [
@@ -284,7 +394,7 @@ class SubZeroChatbot:
                 conn.commit()
             self._sync_json_export()
 
-        reply_text = self._compose_reply(text, resolved_cat, tel, saved_item)
+        reply_text = self._compose_reply(text, resolved_cat, tel, saved_item, action=action)
         user_msg = SubZeroChatMessage(
             id=f"msg-{uuid.uuid4().hex[:8]}",
             role="user",
@@ -313,9 +423,25 @@ class SubZeroChatbot:
         return {
             "reply": bot_msg.model_dump(),
             "saved_entry": saved_item.model_dump() if saved_item else None,
+            "action": action,
+            "suggestions": self._suggest_followups(resolved_cat, text, action),
             "messages": [m.model_dump() for m in self.get_messages()],
             "ideas": [i.model_dump() for i in self.get_ideas()],
         }
+
+    def clear_messages(self) -> list[SubZeroChatMessage]:
+        welcome = (
+            "SubZero ready. Ask about 48.0 kHz sync, try 'Apply Bass Boost' or 'Scan devices', "
+            "or switch to Latency / Idea mode to log feedback."
+        )
+        with self._lock, self._connect() as conn:
+            conn.execute("DELETE FROM chat_messages")
+            conn.execute(
+                "INSERT INTO chat_messages (id, role, category, content, timestamp, saved_log_id) VALUES (?, 'assistant', 'question', ?, ?, NULL)",
+                (f"msg-{uuid.uuid4().hex[:8]}", welcome, self._now_iso()),
+            )
+            conn.commit()
+        return self.get_messages()
 
     def get_messages(self, limit: int = 40) -> list[SubZeroChatMessage]:
         with self._lock, self._connect() as conn:

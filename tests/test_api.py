@@ -220,3 +220,18 @@ def test_subzero_chatbot_endpoints():
 
         ideas = client.get("/api/subzero/ideas").json()["ideas"]
         assert any("calibration presets" in i["text"] for i in ideas)
+
+        act = client.post(
+            "/api/subzero/chat",
+            json={"message": "Apply Bass Boost", "category": "auto"},
+        )
+        assert act.status_code == 200
+        act_json = act.json()
+        assert act_json["action"]["type"] == "set_eq_preset"
+        assert act_json["action"]["preset"] == "bass_boost"
+        assert len(act_json["suggestions"]) >= 1
+        assert "state" in act_json
+
+        cleared = client.delete("/api/subzero/chat")
+        assert cleared.status_code == 200
+        assert len(cleared.json()["messages"]) == 1

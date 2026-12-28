@@ -18,6 +18,7 @@ from .bluetooth import (
     list_windows_bluetooth_audio_devices,
 )
 from .dsp import (
+    EQ_PRESETS,
     BiquadEQProcessor,
     CubicASRC,
     SpeakerDSPState,
@@ -1116,12 +1117,33 @@ class SpatialAudioEngine:
                 "capture_active": self.system_config.capture_active,
                 "devices": [d.model_dump() for d in self.devices.values()],
             }
-        return self.subzero.handle_chat(
+        res = self.subzero.handle_chat(
             message=message,
             category=category,
             telemetry=tel,
             sync_to_github=sync_to_github,
         )
+        action = res.get("action")
+        if action:
+            atype = action.get("type")
+            if atype == "scan_devices":
+                self.refresh_devices()
+            elif atype == "set_eq_preset":
+                preset_bands = EQ_PRESETS.get(action["preset"])
+                if preset_bands is not None:
+                    self.update_system_config(SystemAudioPatch(eq_bands_db=list(preset_bands), eq_enabled=True))
+            elif atype == "set_room_preset":
+                self.apply_room_preset(action["preset"])
+            elif atype == "set_channel_mode":
+                self.update_system_config(SystemAudioPatch(channel_mode=action["mode"]))
+            elif atype == "set_device_filter":
+                self.update_system_config(SystemAudioPatch(device_filter=action["filter"]))
+            elif atype == "set_master_mute":
+                self.update_system_config(SystemAudioPatch(muted=bool(action["muted"])))
+            elif atype == "set_master_volume":
+                self.update_system_config(SystemAudioPatch(volume=float(action["volume"])))
+            res["state"] = self.get_snapshot()
+        return res
 
     def _mixer_loop(self) -> None:
         mmcss_handle = promote_realtime_thread("Pro Audio")
