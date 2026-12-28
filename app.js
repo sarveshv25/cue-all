@@ -33,6 +33,8 @@
     activePreset: "party_circle",
     subzero_messages: [],
     subzero_ideas: [],
+    subzero_suggestions: ["Check live sync", "Apply Bass Boost", "Scan devices", "Android OTA guide"],
+    subzero_typing: false,
     chatCategory: "auto",
     chatOpen: false,
     draggingDeviceId: null,
@@ -59,6 +61,7 @@
     linkedCountVal: document.getElementById("linked-count-val"),
     devicesList: document.getElementById("devices-list"),
     subzeroDrawer: document.getElementById("subzero-drawer"),
+    btnSubzeroClear: document.getElementById("btn-subzero-clear"),
     btnSubzeroClose: document.getElementById("btn-subzero-close"),
     capEngineConfig: document.getElementById("cap-engine-config"),
     capHostInput: document.getElementById("cap-host-input"),
@@ -67,6 +70,7 @@
     subzeroIdeasBox: document.getElementById("subzero-ideas-box"),
     ideasCount: document.getElementById("ideas-count"),
     subzeroIdeasList: document.getElementById("subzero-ideas-list"),
+    subzeroChips: document.getElementById("subzero-chips"),
     subzeroChatForm: document.getElementById("subzero-chat-form"),
     subzeroInput: document.getElementById("subzero-input"),
     masterScrollZone: document.getElementById("master-scroll-zone"),
@@ -530,7 +534,23 @@
       bubble.innerHTML = `${escapeHtml(m.content)}${m.saved_log_id ? `<span class="chat-msg-meta mono">Logged · ${escapeHtml(m.saved_log_id)}</span>` : ""}`;
       els.subzeroMessages.appendChild(bubble);
     });
+    if (state.subzero_typing) {
+      const typing = document.createElement("div");
+      typing.className = "chat-msg assistant typing";
+      typing.innerHTML = `<span class="typing-dot"></span><span class="typing-dot"></span><span class="typing-dot"></span>`;
+      els.subzeroMessages.appendChild(typing);
+    }
     els.subzeroMessages.scrollTop = els.subzeroMessages.scrollHeight;
+
+    els.subzeroChips.innerHTML = "";
+    (state.subzero_suggestions || []).forEach((label) => {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "chat-chip";
+      chip.textContent = label;
+      chip.addEventListener("click", () => sendSubZeroMessage(label));
+      els.subzeroChips.appendChild(chip);
+    });
 
     const ideas = state.subzero_ideas || [];
     els.subzeroIdeasBox.classList.toggle("hidden", ideas.length === 0);
@@ -706,15 +726,45 @@
     });
   });
 
+  async function sendSubZeroMessage(msgText) {
+    const msg = (msgText || "").trim();
+    if (!msg || state.subzero_typing) return;
+    state.subzero_messages = [
+      ...(state.subzero_messages || []),
+      { id: "pending-user", role: "user", category: state.chatCategory, content: msg },
+    ];
+    state.subzero_typing = true;
+    renderSubZeroChat();
+    try {
+      const res = await api("/api/subzero/chat", "POST", { message: msg, category: state.chatCategory });
+      state.subzero_messages = res.messages || state.subzero_messages;
+      state.subzero_ideas = res.ideas || state.subzero_ideas;
+      if (Array.isArray(res.suggestions) && res.suggestions.length) {
+        state.subzero_suggestions = res.suggestions;
+      }
+      if (res.state) {
+        applyState(res.state);
+      }
+    } finally {
+      state.subzero_typing = false;
+      renderSubZeroChat();
+    }
+  }
+
+  els.btnSubzeroClear.addEventListener("click", async () => {
+    const res = await api("/api/subzero/chat", "DELETE");
+    state.subzero_messages = res.messages || [];
+    state.subzero_ideas = res.ideas || state.subzero_ideas;
+    state.subzero_suggestions = ["Check live sync", "Apply Bass Boost", "Scan devices", "Android OTA guide"];
+    renderSubZeroChat();
+  });
+
   els.subzeroChatForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     const msg = els.subzeroInput.value.trim();
     if (!msg) return;
     els.subzeroInput.value = "";
-    const res = await api("/api/subzero/chat", "POST", { message: msg, category: state.chatCategory });
-    state.subzero_messages = res.messages || state.subzero_messages;
-    state.subzero_ideas = res.ideas || state.subzero_ideas;
-    renderSubZeroChat();
+    await sendSubZeroMessage(msg);
   });
 
   els.btnCapHostSave.addEventListener("click", () => {
